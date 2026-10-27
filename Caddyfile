@@ -1,0 +1,6 @@
+localhost: 3000 {
+    root * /digital-disk/pages
+    file_server
+    reverse_proxy /api/* localhost:3000
+    reverse_proxy /ws localhost:3000
+}
