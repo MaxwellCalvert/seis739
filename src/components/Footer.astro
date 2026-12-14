@@ -1,0 +1,50 @@
+---
+const today = new Date();
+---
+
+<footer>
+	<div>
+		<strong>Your Name</strong>
+		<p>Personal resume and project playground.</p>
+	</div>
+	<nav aria-label="Footer navigation">
+		<a href="/">Home</a>
+		<a href="/about">Resume</a>
+		<a href="/blog">Projects</a>
+		<a href="#top">Back to top</a>
+	</nav>
+	<p class="copyright">&copy; {today.getFullYear()} Your Name.</p>
+</footer>
+<style>
+	footer {
+		width: min(1120px, calc(100% - 2rem));
+		margin: 4rem auto 0;
+		padding: 2.5rem 0;
+		display: grid;
+		grid-template-columns: 1fr auto;
+		gap: 1rem 2rem;
+		border-top: 1px solid var(--line);
+		color: var(--muted);
+	}
+	footer p {
+		margin: 0.35rem 0 0;
+	}
+	nav {
+		display: flex;
+		align-items: flex-start;
+		flex-wrap: wrap;
+		gap: 1rem;
+	}
+	nav a {
+		color: var(--muted);
+	}
+	.copyright {
+		grid-column: 1 / -1;
+		font-size: 0.85rem;
+	}
+	@media (max-width: 640px) {
+		footer {
+			grid-template-columns: 1fr;
+		}
+	}
+</style>

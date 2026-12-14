@@ -1,0 +1,135 @@
+---
+import BaseHead from "../components/BaseHead.astro";
+import Footer from "../components/Footer.astro";
+import Header from "../components/Header.astro";
+---
+
+<!doctype html>
+<html lang="en">
+	<head>
+		<BaseHead
+			title="Resume — Your Name"
+			description="Resume template for a personal website."
+		/>
+	</head>
+	<body>
+		<Header />
+		<main>
+			<section class="resume-hero">
+				<div>
+					<p class="eyebrow">Resume</p>
+					<h1>Your Name</h1>
+					<p class="resume-title">Professional title / area of expertise</p>
+				</div>
+				<div class="resume-summary">
+					<p>
+						Add a two or three sentence professional summary here. Explain
+						your experience, strongest capabilities, and the kind of work
+						you want to do next.
+					</p>
+					<div class="tag-list">
+						<span>Skill one</span>
+						<span>Skill two</span>
+						<span>Skill three</span>
+					</div>
+				</div>
+			</section>
+
+			<div class="resume-layout">
+				<aside>
+					<section class="resume-sidebar">
+						<h2>Profile</h2>
+						<dl>
+							<div><dt>Location</dt><dd>Add your location</dd></div>
+							<div><dt>Email</dt><dd>Add your email</dd></div>
+							<div><dt>Website</dt><dd>Add your website</dd></div>
+							<div><dt>LinkedIn</dt><dd>Add your profile</dd></div>
+						</dl>
+					</section>
+					<section class="resume-sidebar">
+						<h2>Skills</h2>
+						<ul class="plain-list">
+							<li>Skill category one</li>
+							<li>Skill category two</li>
+							<li>Skill category three</li>
+							<li>Skill category four</li>
+						</ul>
+					</section>
+					<section class="resume-sidebar">
+						<h2>Tools</h2>
+						<div class="tag-list">
+							<span>Tool one</span>
+							<span>Tool two</span>
+							<span>Tool three</span>
+							<span>Tool four</span>
+						</div>
+					</section>
+				</aside>
+
+				<div class="resume-content">
+					<section>
+						<p class="eyebrow">Experience</p>
+						<h2>Work history</h2>
+						<div class="timeline">
+							<article class="timeline-item">
+								<div>
+									<h3>Role / Position</h3>
+									<p class="muted">Organization · YYYY–YYYY</p>
+								</div>
+								<ul>
+									<li>Add a responsibility or achievement with a measurable result.</li>
+									<li>Add another example of your work, impact, or collaboration.</li>
+									<li>Add a short detail about the tools or methods you used.</li>
+								</ul>
+							</article>
+							<article class="timeline-item">
+								<div>
+									<h3>Role / Position</h3>
+									<p class="muted">Organization · YYYY–YYYY</p>
+								</div>
+								<ul>
+									<li>Add a responsibility or achievement with a measurable result.</li>
+									<li>Add another example of your work, impact, or collaboration.</li>
+								</ul>
+							</article>
+						</div>
+					</section>
+
+					<section>
+						<p class="eyebrow">Education</p>
+						<h2>Academic background</h2>
+						<div class="timeline">
+							<article class="timeline-item">
+								<div>
+									<h3>Degree / Certification</h3>
+									<p class="muted">School or institution · YYYY–YYYY</p>
+								</div>
+								<p>Add relevant coursework, honors, or areas of study.</p>
+							</article>
+							<article class="timeline-item">
+								<div>
+									<h3>Additional education</h3>
+									<p class="muted">School or institution · YYYY–YYYY</p>
+								</div>
+								<p>Add a concise description of the program or credential.</p>
+							</article>
+						</div>
+					</section>
+
+					<section id="contact" class="contact-card">
+						<p class="eyebrow">Contact</p>
+						<h2>Let's connect.</h2>
+						<p>
+							Add a preferred email address, LinkedIn profile, or other
+							contact details here.
+						</p>
+						<a class="button" href="mailto:add-your-email@example.com">
+							Add your email
+						</a>
+					</section>
+				</div>
+			</div>
+		</main>
+		<Footer />
+	</body>
+</html>

@@ -1,0 +1,73 @@
+---
+import { SITE_TITLE } from "../consts";
+import HeaderLink from "./HeaderLink.astro";
+---
+
+<header id="top">
+	<nav>
+		<a class="brand" href="/">{SITE_TITLE}</a>
+		<div class="nav-links">
+			<HeaderLink href="/">Home</HeaderLink>
+			<HeaderLink href="/about">Resume</HeaderLink>
+			<HeaderLink href="/blog">Projects</HeaderLink>
+			<HeaderLink href="/about#contact">Contact</HeaderLink>
+		</div>
+	</nav>
+</header>
+<style>
+	header {
+		position: sticky;
+		top: 0;
+		z-index: 10;
+		background: rgba(248, 250, 252, 0.94);
+		border-bottom: 1px solid var(--line);
+		backdrop-filter: blur(12px);
+	}
+	nav {
+		width: min(1120px, calc(100% - 2rem));
+		min-height: 72px;
+		margin: auto;
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 2rem;
+	}
+	.brand {
+		color: var(--ink);
+		font-size: 1.1rem;
+		font-weight: 700;
+		text-decoration: none;
+	}
+	.nav-links {
+		display: flex;
+		align-items: center;
+		gap: 0.35rem;
+	}
+	.nav-links :global(a) {
+		padding: 0.55rem 0.75rem;
+		color: var(--muted);
+		border-radius: 0.5rem;
+		font-size: 0.95rem;
+		text-decoration: none;
+	}
+	.nav-links :global(a:hover),
+	.nav-links :global(a.active) {
+		color: var(--ink);
+		background: var(--surface);
+	}
+	@media (max-width: 640px) {
+		nav {
+			align-items: flex-start;
+			flex-direction: column;
+			gap: 0.35rem;
+			padding: 0.75rem 0;
+		}
+		.nav-links {
+			width: 100%;
+			flex-wrap: wrap;
+		}
+		.nav-links :global(a) {
+			padding: 0.35rem 0.55rem;
+		}
+	}
+</style>

@@ -1,0 +1,41 @@
+{
+  "name": "seis739-project",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently -n server,astro -c blue,magenta \"npm run dev:server\" \"npm run dev:astro\"",
+    "dev:server": "tsx watch src/app.ts",
+    "dev:astro": "astro dev --host 127.0.0.1",
+    "start": "tsx src/app.ts",
+    "build": "astro build",
+    "preview": "npm run build && npm start",
+    "db:migrate": "tsx scripts/migrate.ts",
+    "typecheck": "tsc --noEmit",
+    "astro": "astro"
+  },
+  "dependencies": {
+    "@astrojs/mdx": "^8.2.0",
+    "@astrojs/rss": "^4.0.20",
+    "@astrojs/sitemap": "^3.7.8",
+    "astro": "^7.5.1",
+    "concurrently": "^9.2.1",
+    "cookie": "^2.0.2",
+    "dotenv": "^17.2.3",
+    "express": "^5.1.0",
+    "pg": "^8.16.3",
+    "sharp": "^0.35.6",
+    "ws": "^8.18.3"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.3",
+    "@types/node": "^24.10.1",
+    "@types/pg": "^8.15.6",
+    "@types/ws": "^8.18.1",
+    "tsx": "^4.20.6",
+    "typescript": "^5.9.3"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  }
+}
