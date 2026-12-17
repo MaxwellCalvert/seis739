@@ -23,7 +23,7 @@ cp .env.example .env
 
 ### Host authentication
 
-The sketch board has no login page. The host authenticates by providing the
+The site has no login page. The host authenticates by providing the
 `HOST_AUTH_TOKEN` to the browser once:
 
 ```js
@@ -37,11 +37,24 @@ fetch('/api/host/auth', {
 
 Run that command in the browser console while on `https://localhost`. The server
 checks the token and sets a signed, HTTP-only host cookie. Reload the page after
-authentication. The board API reports host mode, and the server bypasses the
-visitor cooldown for that browser.
+authentication. Host mode enables unlimited sketch-board editing, black-piece
+chess moves and resets, and the private movie-recommendation list.
 
 The host token is not embedded in the front end. The host cookie is signed, and
-the server performs the host check on every board request and pixel update.
+the server performs the host check on every host-protected request.
+
+### TMDB movie recommendations
+
+The movie widget uses TMDB's server-side search API. Add either of these values
+to `.env`:
+
+```env
+TMDB_API_READ_ACCESS_TOKEN=<TMDB-v4-read-access-token>
+TMDB_API_KEY=<TMDB-v3-api-key>
+```
+
+The read access token is preferred when both values are present. The server
+never exposes either credential to the browser.
 
 Start the application:
 
@@ -84,3 +97,26 @@ caddy run --config Caddyfile.production
 
 Express serves the generated `dist/` directory, while `/api/*` and `/ws` remain
 handled by the same server.
+
+## Testing
+
+Run the test suite with:
+
+```sh
+npm test
+```
+
+The suite uses Node's built-in test runner and stubbed Postgres/TMDB responses,
+so it does not require a live database or TMDB credentials.
+
+It verifies:
+
+- Host authentication rejects invalid tokens and sets the host cookie for valid
+  tokens.
+- Dedicated host view access is denied to public visitors and allows host
+  telemetry requests.
+- Visitor theme preferences parse and serialize light/dark theme cookies.
+- Chess game state is returned by the API.
+- Sketch-board state is returned by the API.
+- TMDB search returns the expected movie results.
+- Movie recommendations can be created and returned to the host.

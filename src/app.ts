@@ -1,6 +1,8 @@
 import 'dotenv/config';
 import express, { type Express, type Request, type Response } from 'express';
 import { fileURLToPath } from 'node:url';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import http from 'node:http';
 import {
   createHmac,
@@ -21,6 +23,12 @@ import {
   type ChessSide,
   type ChessStatus,
 } from './chess.js';
+import {
+  getTmdbMovie,
+  searchTmdbMovies,
+  TmdbApiError,
+  TmdbConfigurationError,
+} from './tmdb.js';
 
 const app: Express = express();
 app.use(express.json({ limit: '10kb' }));
@@ -61,6 +69,7 @@ const HOST_COOKIE = 'sketch_host';
 const COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 365;
 const HOST_COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 30;
 const cookieSecure = process.env.COOKIE_SECURE !== 'false';
+const recommendedMovieKeys = new Set<string>();
 
 interface BoardRow {
   id: string;
@@ -87,6 +96,32 @@ interface ChessGameRow {
   status: ChessStatus;
   checkmate_side: ChessSide | null;
   revision: number;
+}
+
+interface MovieRecommendationRow {
+  id: string;
+  tmdb_id: number;
+  title: string;
+  release_year: number | null;
+  poster_path: string | null;
+  overview: string;
+  tmdb_url: string;
+  recommended_at: Date;
+  popularity: number | null;
+  recommendation_count: number;
+  total_count: number;
+  total_recommendations: number;
+}
+
+interface TelemetryRow {
+  chess_moves_total: number;
+  squares_colored_total: number;
+  movie_recommendations_total: number;
+  unique_movies_recommended: number;
+  most_recommended_tmdb_id: number | null;
+  most_recommended_title: string | null;
+  most_recommended_count: number;
+  updated_at: Date;
 }
 
 function signVisitorId(visitorId: string): string {
@@ -246,6 +281,42 @@ function broadcastPixelUpdate(pixel: {
   }
 }
 
+function broadcastSketchBoardClear(boardId: string) {
+  const message = JSON.stringify({
+    type: 'sketch-board-cleared',
+    boardId,
+  });
+
+  for (const client of wss.clients) {
+    if (client.readyState === WebSocket.OPEN) {
+      client.send(message);
+    }
+  }
+}
+
+function broadcastMovieRecommendation(recommendation: {
+  tmdbId: number;
+  title: string;
+  releaseYear: number | null;
+  posterUrl: string | null;
+  overview: string;
+  tmdbUrl: string;
+  popularity: number | null;
+  recommendedAt: Date;
+  recommendationCount: number;
+}) {
+  const message = JSON.stringify({
+    type: 'movie-recommended',
+    recommendation,
+  });
+
+  for (const client of wss.clients) {
+    if (client.readyState === WebSocket.OPEN) {
+      client.send(message);
+    }
+  }
+}
+
 function broadcastChessUpdate(game: {
   id: string;
   board: Array<ChessPiece | null>;
@@ -267,8 +338,57 @@ function broadcastChessUpdate(game: {
   }
 }
 
+function telemetryResponse(row: TelemetryRow) {
+  return {
+    chessMovesTotal: Number(row.chess_moves_total),
+    squaresColoredTotal: Number(row.squares_colored_total),
+    movieRecommendationsTotal: Number(
+      row.movie_recommendations_total,
+    ),
+    uniqueMoviesRecommended: Number(row.unique_movies_recommended),
+    mostRecommendedMovie:
+      row.most_recommended_tmdb_id === null
+        ? null
+        : {
+          tmdbId: row.most_recommended_tmdb_id,
+          title: row.most_recommended_title,
+          recommendationCount: Number(
+            row.most_recommended_count,
+          ),
+        },
+    updatedAt: row.updated_at,
+  };
+}
+
+function broadcastTelemetryUpdate(row: TelemetryRow) {
+  const message = JSON.stringify({
+    type: 'telemetry-updated',
+    telemetry: telemetryResponse(row),
+  });
+
+  for (const client of wss.clients) {
+    if (client.readyState === WebSocket.OPEN) {
+      client.send(message);
+    }
+  }
+}
+
+function broadcastViewerCount() {
+  const message = JSON.stringify({
+    type: 'viewer-count',
+    viewerCount: wss.clients.size,
+  });
+
+  for (const client of wss.clients) {
+    if (client.readyState === WebSocket.OPEN) {
+      client.send(message);
+    }
+  }
+}
+
 wss.on('connection', (ws) => {
   ws.send('connected');
+  broadcastViewerCount();
 
   ws.on('message', (message) => {
     const text = message.toString('utf8');
@@ -277,6 +397,10 @@ wss.on('connection', (ws) => {
 
   ws.on('error', (error) => {
     console.error('WebSocket error:', error);
+  });
+
+  ws.on('close', () => {
+    broadcastViewerCount();
   });
 });
 
@@ -318,6 +442,322 @@ app.post('/api/host/auth', (req: Request, res: Response) => {
   );
   res.setHeader('Cache-Control', 'no-store');
   res.json({ ok: true });
+});
+
+app.get('/api/telemetry', async (_req: Request, res: Response) => {
+  if (!isHostRequest(_req)) {
+    res.status(403).json({ error: 'Host authentication required' });
+    return;
+  }
+
+  try {
+    const result = await pool.query<TelemetryRow>(
+      `SELECT chess_moves_total, squares_colored_total,
+              movie_recommendations_total, unique_movies_recommended,
+              most_recommended_tmdb_id, most_recommended_title,
+              most_recommended_count, updated_at
+       FROM widget_telemetry
+       WHERE id = 1`,
+    );
+
+    if (result.rows.length === 0) {
+      res.status(404).json({ error: 'Telemetry not found' });
+      return;
+    }
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      telemetry: telemetryResponse(result.rows[0]),
+      viewerCount: wss.clients.size,
+    });
+  } catch (error) {
+    console.error('Telemetry load failed:', error);
+    res.status(500).json({ error: 'Could not load telemetry' });
+  }
+});
+
+app.get('/api/tmdb/search', async (req: Request, res: Response) => {
+  const query =
+    typeof req.query.query === 'string'
+      ? req.query.query.trim()
+      : '';
+
+  if (query.length < 2 || query.length > 100) {
+    res.status(400).json({
+      error: 'Search query must contain 2 to 100 characters',
+    });
+    return;
+  }
+
+  try {
+    const movies = await searchTmdbMovies(query);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ movies });
+  } catch (error) {
+    if (error instanceof TmdbConfigurationError) {
+      res.status(503).json({
+        error: 'TMDB credentials are not configured',
+      });
+      return;
+    }
+
+    if (error instanceof TmdbApiError) {
+      console.error('TMDB search failed:', error.message);
+      res.status(502).json({ error: 'TMDB search failed' });
+      return;
+    }
+
+    console.error('TMDB search failed:', error);
+    res.status(500).json({ error: 'TMDB search failed' });
+  }
+});
+
+app.post('/api/movie-recommendations', async (req: Request, res: Response) => {
+  const body = (req.body ?? {}) as { tmdbId?: unknown };
+
+  if (
+    typeof body.tmdbId !== 'number' ||
+    !Number.isInteger(body.tmdbId) ||
+    body.tmdbId <= 0
+  ) {
+    res.status(400).json({ error: 'Invalid TMDB movie ID' });
+    return;
+  }
+
+  const visitorId = getVisitorId(req, res);
+  const recommendationKey = `${visitorId}:${body.tmdbId}`;
+
+  if (recommendedMovieKeys.has(recommendationKey)) {
+    res.status(409).json({ error: 'already-recommended' });
+    return;
+  }
+
+  recommendedMovieKeys.add(recommendationKey);
+
+  try {
+    const movie = await getTmdbMovie(body.tmdbId);
+    const result = await pool.query<MovieRecommendationRow>(
+      `INSERT INTO movie_recommendations (
+         tmdb_id,
+         title,
+         release_year,
+         poster_path,
+         overview,
+         tmdb_url,
+         popularity
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       RETURNING id, tmdb_id, title, release_year, poster_path,
+                 overview, tmdb_url, popularity, recommended_at`,
+      [
+        movie.tmdbId,
+        movie.title,
+        movie.releaseYear,
+        movie.posterUrl
+          ? new URL(movie.posterUrl).pathname.replace('/t/p/w342', '')
+          : null,
+        movie.overview,
+        movie.tmdbUrl,
+        movie.popularity,
+      ],
+    );
+
+    const row = result.rows[0];
+    const countResult = await pool.query<{ recommendation_count: number }>(
+      `SELECT COUNT(*)::INTEGER AS recommendation_count
+       FROM movie_recommendations
+       WHERE tmdb_id = $1`,
+      [row.tmdb_id],
+    );
+    const telemetryResult = await pool.query<TelemetryRow>(
+      `UPDATE widget_telemetry
+       SET movie_recommendations_total =
+             movie_recommendations_total + 1,
+           unique_movies_recommended =
+             unique_movies_recommended +
+             CASE WHEN $3 = 1 THEN 1 ELSE 0 END,
+           most_recommended_tmdb_id =
+             CASE
+               WHEN $3 > most_recommended_count THEN $1
+               ELSE most_recommended_tmdb_id
+             END,
+           most_recommended_title =
+             CASE
+               WHEN $3 > most_recommended_count THEN $2
+               ELSE most_recommended_title
+             END,
+           most_recommended_count =
+             GREATEST(most_recommended_count, $3),
+           updated_at = NOW()
+       WHERE id = 1
+       RETURNING chess_moves_total, squares_colored_total,
+                 movie_recommendations_total,
+                 unique_movies_recommended,
+                 most_recommended_tmdb_id,
+                 most_recommended_title,
+                 most_recommended_count,
+                 updated_at`,
+      [
+        row.tmdb_id,
+        row.title,
+        countResult.rows[0].recommendation_count,
+      ],
+    );
+    const recommendation = {
+      id: row.id,
+      tmdbId: row.tmdb_id,
+      title: row.title,
+      releaseYear: row.release_year,
+      posterUrl: row.poster_path
+        ? `https://image.tmdb.org/t/p/w342${row.poster_path}`
+        : null,
+      overview: row.overview,
+      tmdbUrl: row.tmdb_url,
+      popularity: row.popularity,
+      recommendedAt: row.recommended_at,
+      recommendationCount: countResult.rows[0].recommendation_count,
+    };
+
+    broadcastMovieRecommendation(recommendation);
+    broadcastTelemetryUpdate(telemetryResult.rows[0]);
+    res.status(201).json({ recommendation });
+  } catch (error) {
+    recommendedMovieKeys.delete(recommendationKey);
+
+    if (error instanceof TmdbConfigurationError) {
+      res.status(503).json({
+        error: 'TMDB credentials are not configured',
+      });
+      return;
+    }
+
+    if (error instanceof TmdbApiError) {
+      console.error('TMDB movie lookup failed:', error.message);
+      res.status(502).json({ error: 'TMDB movie lookup failed' });
+      return;
+    }
+
+    console.error('Movie recommendation failed:', error);
+    res.status(500).json({ error: 'Could not recommend movie' });
+  }
+});
+
+app.get('/api/movie-recommendations', async (req: Request, res: Response) => {
+  if (!isHostRequest(req)) {
+    res.status(403).json({ error: 'Host authentication required' });
+    return;
+  }
+
+  const page = Number(req.query.page ?? 1);
+  const perPage = Number(req.query.perPage ?? 10);
+  const sort =
+    typeof req.query.sort === 'string'
+      ? req.query.sort
+      : 'recent';
+
+  if (
+    !Number.isInteger(page) ||
+    page < 1 ||
+    !Number.isInteger(perPage) ||
+    perPage < 1 ||
+    perPage > 50 ||
+    ![
+      'recent',
+      'title-asc',
+      'title-desc',
+      'popularity-desc',
+      'popularity-asc',
+      'times-recommended',
+    ].includes(sort)
+  ) {
+    res.status(400).json({ error: 'Invalid pagination' });
+    return;
+  }
+
+  const sortClause =
+    sort === 'title-asc'
+      ? 'title ASC'
+      : sort === 'title-desc'
+        ? 'title DESC'
+        : sort === 'popularity-desc'
+          ? 'popularity DESC NULLS LAST'
+          : sort === 'popularity-asc'
+            ? 'popularity ASC NULLS LAST'
+            : sort === 'times-recommended'
+              ? 'recommendation_count DESC'
+              : 'recommended_at DESC';
+
+  try {
+    const result = await pool.query<MovieRecommendationRow>(
+      `WITH grouped AS (
+         SELECT tmdb_id,
+                (array_agg(title ORDER BY recommended_at DESC, id DESC))[1]
+                  AS title,
+                (array_agg(release_year ORDER BY recommended_at DESC, id DESC))[1]
+                  AS release_year,
+                (array_agg(poster_path ORDER BY recommended_at DESC, id DESC))[1]
+                  AS poster_path,
+                (array_agg(overview ORDER BY recommended_at DESC, id DESC))[1]
+                  AS overview,
+                (array_agg(tmdb_url ORDER BY recommended_at DESC, id DESC))[1]
+                  AS tmdb_url,
+                (array_agg(popularity ORDER BY recommended_at DESC, id DESC))[1]
+                  AS popularity,
+                MAX(recommended_at) AS recommended_at,
+                COUNT(*)::INTEGER AS recommendation_count
+         FROM movie_recommendations
+         GROUP BY tmdb_id
+       ),
+       paged AS (
+         SELECT grouped.*,
+                COUNT(*) OVER()::INTEGER AS total_count,
+                SUM(recommendation_count) OVER()::INTEGER
+                  AS total_recommendations
+         FROM grouped
+       )
+       SELECT tmdb_id, title, release_year, poster_path,
+              overview, tmdb_url, recommended_at, popularity,
+              recommendation_count, total_count,
+              total_recommendations
+       FROM paged
+       ORDER BY ${sortClause}
+       LIMIT $1
+       OFFSET $2`,
+      [perPage, (page - 1) * perPage],
+    );
+
+    const totalCount = result.rows[0]?.total_count ?? 0;
+    const totalRecommendations =
+      result.rows[0]?.total_recommendations ?? 0;
+    const recommendations = result.rows.map((row) => ({
+      tmdbId: row.tmdb_id,
+      title: row.title,
+      releaseYear: row.release_year,
+      posterUrl: row.poster_path
+        ? `https://image.tmdb.org/t/p/w342${row.poster_path}`
+        : null,
+      overview: row.overview,
+      tmdbUrl: row.tmdb_url,
+      recommendedAt: row.recommended_at,
+      popularity: row.popularity,
+      recommendationCount: row.recommendation_count,
+    }));
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      recommendations,
+      pagination: {
+        page,
+        perPage,
+        totalCount,
+        totalPages: Math.ceil(totalCount / perPage),
+        totalRecommendations,
+      },
+    });
+  } catch (error) {
+    console.error('Movie recommendations load failed:', error);
+    res.status(500).json({ error: 'Could not load recommendations' });
+  }
 });
 
 function chessGameResponse(
@@ -499,12 +939,26 @@ app.post('/api/chess-game/moves', async (req: Request, res: Response) => {
         moveResult.checkmateSide,
       ],
     );
+    const telemetryResult = await client.query<TelemetryRow>(
+      `UPDATE widget_telemetry
+       SET chess_moves_total = chess_moves_total + 1,
+           updated_at = NOW()
+       WHERE id = 1
+       RETURNING chess_moves_total, squares_colored_total,
+                 movie_recommendations_total,
+                 unique_movies_recommended,
+                 most_recommended_tmdb_id,
+                 most_recommended_title,
+                 most_recommended_count,
+                 updated_at`,
+    );
 
     await client.query('COMMIT');
     transactionStarted = false;
 
     const response = chessGameResponse(updateResult.rows[0], isHost);
     broadcastChessUpdate(response.game);
+    broadcastTelemetryUpdate(telemetryResult.rows[0]);
     res.json(response);
   } catch (error) {
     if (transactionStarted) {
@@ -777,6 +1231,19 @@ app.post('/api/sketch-board/pixels', async (req: Request, res: Response) => {
        RETURNING board_id, x, y, color, revision::INTEGER`,
       [board.id, body.x, body.y, body.color, visitorId],
     );
+    const telemetryResult = await client.query<TelemetryRow>(
+      `UPDATE widget_telemetry
+       SET squares_colored_total = squares_colored_total + 1,
+           updated_at = NOW()
+       WHERE id = 1
+       RETURNING chess_moves_total, squares_colored_total,
+                 movie_recommendations_total,
+                 unique_movies_recommended,
+                 most_recommended_tmdb_id,
+                 most_recommended_title,
+                 most_recommended_count,
+                 updated_at`,
+    );
 
     await client.query('COMMIT');
     transactionStarted = false;
@@ -791,6 +1258,7 @@ app.post('/api/sketch-board/pixels', async (req: Request, res: Response) => {
     };
 
     broadcastPixelUpdate(update);
+    broadcastTelemetryUpdate(telemetryResult.rows[0]);
 
     res.json({
       pixel: update,
@@ -811,12 +1279,66 @@ app.post('/api/sketch-board/pixels', async (req: Request, res: Response) => {
   }
 });
 
+app.post('/api/sketch-board/clear', async (req: Request, res: Response) => {
+  if (!isHostRequest(req)) {
+    res.status(403).json({ error: 'Host authentication required' });
+    return;
+  }
+
+  const boardId =
+    typeof req.body?.boardId === 'string' ? req.body.boardId : 'main';
+
+  if (!isValidBoardId(boardId)) {
+    res.status(400).json({ error: 'Invalid board ID' });
+    return;
+  }
+
+  try {
+    const result = await pool.query(
+      `DELETE FROM sketch_pixels
+       WHERE board_id = $1
+       RETURNING board_id`,
+      [boardId],
+    );
+
+    if (result.rows.length === 0) {
+      const boardResult = await pool.query(
+        `SELECT id FROM sketch_boards WHERE id = $1`,
+        [boardId],
+      );
+
+      if (boardResult.rows.length === 0) {
+        res.status(404).json({ error: 'Board not found' });
+        return;
+      }
+    }
+
+    broadcastSketchBoardClear(boardId);
+    res.json({ ok: true, boardId });
+  } catch (error) {
+    console.error('Sketch board clear failed:', error);
+    res.status(500).json({ error: 'Could not clear sketch board' });
+  }
+});
+
 const distPath = fileURLToPath(new URL('../dist', import.meta.url));
 
 app.use(express.static(distPath));
 
 const port = Number(process.env.PORT ?? 3000);
 
-server.listen(port, () => {
-  console.log(`Server is listening on port ${port}`);
-});
+export function startServer() {
+  server.listen(port, () => {
+    console.log(`Server is listening on port ${port}`);
+  });
+}
+
+export { app, pool, server };
+
+const entryPoint = process.argv[1]
+  ? pathToFileURL(resolve(process.argv[1])).href
+  : null;
+
+if (entryPoint === import.meta.url) {
+  startServer();
+}

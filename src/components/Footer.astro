@@ -4,7 +4,7 @@ const today = new Date();
 
 <footer>
 	<div>
-		<strong>Your Name</strong>
+		<strong>Maxwell</strong>
 		<p>Personal resume and project playground.</p>
 	</div>
 	<nav aria-label="Footer navigation">
@@ -13,17 +13,19 @@ const today = new Date();
 		<a href="/blog">Projects</a>
 		<a href="#top">Back to top</a>
 	</nav>
-	<p class="copyright">&copy; {today.getFullYear()} Your Name.</p>
+	<p class="copyright">&copy; {today.getFullYear()} Maxwell Calvert.</p>
 </footer>
 <style>
 	footer {
 		width: min(1120px, calc(100% - 2rem));
 		margin: 4rem auto 0;
-		padding: 2.5rem 0;
+		padding: 1rem;
 		display: grid;
 		grid-template-columns: 1fr auto;
 		gap: 1rem 2rem;
-		border-top: 1px solid var(--line);
+		border: 2px outset var(--edge-light);
+		background: var(--surface);
+		font-family: var(--font-cascadia-code), "Courier New", monospace;
 		color: var(--muted);
 	}
 	footer p {

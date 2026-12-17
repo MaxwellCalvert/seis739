@@ -1,27 +1,198 @@
 ---
 import { SITE_TITLE } from "../consts";
 import HeaderLink from "./HeaderLink.astro";
+import { parseThemeCookie, themeCookieString } from "../theme";
 ---
 
 <header id="top">
 	<nav>
-		<a class="brand" href="/">{SITE_TITLE}</a>
-		<div class="nav-links">
-			<HeaderLink href="/">Home</HeaderLink>
-			<HeaderLink href="/about">Resume</HeaderLink>
-			<HeaderLink href="/blog">Projects</HeaderLink>
-			<HeaderLink href="/about#contact">Contact</HeaderLink>
+		<a class="brand" href="/">
+			{SITE_TITLE}
+		</a>
+		<div class="nav-actions">
+			<div class="nav-links">
+				<HeaderLink href="/">Home</HeaderLink>
+				<HeaderLink href="/about">Resume</HeaderLink>
+				<HeaderLink href="/blog">Projects</HeaderLink>
+				<HeaderLink href="/about#contact">Contact</HeaderLink>
+			</div>
+			<button
+				type="button"
+				class="theme-toggle"
+				data-theme-toggle
+				aria-label="Switch to dark mode"
+				aria-pressed="false"
+			>
+				<span aria-hidden="true" data-theme-icon>
+					☾
+				</span>
+				<span data-theme-label>Dark</span>
+			</button>
 		</div>
 	</nav>
+	<div
+		class="host-telemetry"
+		data-host-telemetry
+		hidden
+		aria-label="Host telemetry"
+	>
+		<span data-host-viewer-count>0 viewing</span>
+		<span data-host-chess-moves>Chess moves: 0</span>
+		<span data-host-squares-colored>Squares colored: 0</span>
+		<span data-host-movie-recommendations>Movie recommendations: 0</span>
+		<span data-host-unique-movies>Unique movies: 0</span>
+		<span data-host-most-recommended>Most recommended: none</span>
+	</div>
 </header>
+<script>
+	import { parseThemeCookie, themeCookieString } from "../theme";
+
+	const themeToggle = document.querySelector("[data-theme-toggle]");
+
+	if (themeToggle) {
+		const icon = themeToggle.querySelector("[data-theme-icon]");
+		const label = themeToggle.querySelector("[data-theme-label]");
+
+		function updateThemeButton() {
+			const isDark =
+				parseThemeCookie(document.cookie) === "dark";
+			themeToggle.setAttribute("aria-pressed", isDark ? "true" : "false");
+			themeToggle.setAttribute(
+				"aria-label",
+				isDark ? "Switch to light mode" : "Switch to dark mode",
+			);
+			icon.textContent = isDark ? "☀" : "☾";
+			label.textContent = isDark ? "Light" : "Dark";
+		}
+
+		themeToggle.addEventListener("click", () => {
+			const isDark = document.documentElement.dataset.theme === "dark";
+			const nextTheme = isDark ? "light" : "dark";
+
+			document.documentElement.dataset.theme = nextTheme;
+			document.cookie = themeCookieString(nextTheme);
+			updateThemeButton();
+		});
+
+		updateThemeButton();
+	}
+
+	const hostTelemetry = document.querySelector("[data-host-telemetry]");
+
+	if (hostTelemetry) {
+		const viewerCount = hostTelemetry.querySelector(
+			"[data-host-viewer-count]",
+		);
+		const chessMoves = hostTelemetry.querySelector(
+			"[data-host-chess-moves]",
+		);
+		const squaresColored = hostTelemetry.querySelector(
+			"[data-host-squares-colored]",
+		);
+		const movieRecommendations = hostTelemetry.querySelector(
+			"[data-host-movie-recommendations]",
+		);
+		const uniqueMovies = hostTelemetry.querySelector(
+			"[data-host-unique-movies]",
+		);
+		const mostRecommended = hostTelemetry.querySelector(
+			"[data-host-most-recommended]",
+		);
+		let telemetrySocket = null;
+		let telemetryReconnectTimer = null;
+
+		function updateTelemetry(telemetry) {
+			chessMoves.textContent = `Chess moves: ${telemetry.chessMovesTotal}`;
+			squaresColored.textContent = `Squares colored: ${telemetry.squaresColoredTotal}`;
+			movieRecommendations.textContent = `Movie recommendations: ${telemetry.movieRecommendationsTotal}`;
+			uniqueMovies.textContent = `Unique movies: ${telemetry.uniqueMoviesRecommended}`;
+
+			if (telemetry.mostRecommendedMovie) {
+				mostRecommended.textContent = `Most recommended: ${telemetry.mostRecommendedMovie.title} (${telemetry.mostRecommendedMovie.recommendationCount})`;
+			} else {
+				mostRecommended.textContent = "Most recommended: none";
+			}
+		}
+
+		function updateViewerCount(count) {
+			// we open 4 web sockets per viewer
+			// this is a poor workaround, breaks if we add any more ws connections
+			viewerCount.textContent = `${Math.round(count / 4)} ${count === 1 ? "viewer" : "viewers"}`;
+		}
+
+		function connectTelemetrySocket() {
+			clearTimeout(telemetryReconnectTimer);
+			const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+			telemetrySocket = new WebSocket(`${protocol}//${location.host}/ws`);
+
+			telemetrySocket.addEventListener("message", (event) => {
+				if (typeof event.data !== "string") {
+					return;
+				}
+
+				try {
+					const data = JSON.parse(event.data);
+
+					if (data.type === "viewer-count") {
+						updateViewerCount(data.viewerCount);
+					} else if (data.type === "telemetry-updated") {
+						updateTelemetry(data.telemetry);
+					}
+				} catch {
+					// Ignore the server's plain-text connection and echo messages.
+				}
+			});
+
+			telemetrySocket.addEventListener("close", () => {
+				telemetryReconnectTimer = setTimeout(
+					connectTelemetrySocket,
+					2000,
+				);
+			});
+
+			telemetrySocket.addEventListener("error", () => {
+				telemetrySocket.close();
+			});
+		}
+
+		async function loadHostTelemetry() {
+			try {
+				const response = await fetch("/api/telemetry", {
+					credentials: "same-origin",
+					cache: "no-store",
+				});
+
+				if (response.status === 403) {
+					return;
+				}
+
+				const data = await response.json();
+
+				if (!response.ok) {
+					throw new Error(
+						data.error || "Could not load host telemetry",
+					);
+				}
+
+				hostTelemetry.hidden = false;
+				updateTelemetry(data.telemetry);
+				updateViewerCount(data.viewerCount);
+				connectTelemetrySocket();
+			} catch (error) {
+				console.error(error);
+			}
+		}
+
+		loadHostTelemetry();
+	}
+</script>
 <style>
 	header {
 		position: sticky;
 		top: 0;
 		z-index: 10;
-		background: rgba(248, 250, 252, 0.94);
-		border-bottom: 1px solid var(--line);
-		backdrop-filter: blur(12px);
+		background: var(--header-bg);
+		border-bottom: 2px solid var(--accent-strong);
 	}
 	nav {
 		width: min(1120px, calc(100% - 2rem));
@@ -32,11 +203,32 @@ import HeaderLink from "./HeaderLink.astro";
 		justify-content: space-between;
 		gap: 2rem;
 	}
+	.host-telemetry {
+		width: min(1120px, calc(100% - 2rem));
+		margin: auto;
+		padding: 0.45rem 0;
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.35rem 1rem;
+		border-top: 1px solid rgba(255, 255, 255, 0.45);
+		color: #ffffff;
+		font-family: var(--font-cascadia-code), "Courier New", monospace;
+		font-size: 0.75rem;
+	}
+	.host-telemetry[hidden] {
+		display: none;
+	}
 	.brand {
-		color: var(--ink);
+		color: #ffffff;
+		font-family: var(--font-vt323), monospace;
 		font-size: 1.1rem;
 		font-weight: 700;
 		text-decoration: none;
+	}
+	.nav-actions {
+		display: flex;
+		align-items: center;
+		gap: 0.75rem;
 	}
 	.nav-links {
 		display: flex;
@@ -45,8 +237,8 @@ import HeaderLink from "./HeaderLink.astro";
 	}
 	.nav-links :global(a) {
 		padding: 0.55rem 0.75rem;
-		color: var(--muted);
-		border-radius: 0.5rem;
+		color: #ffffff;
+		border-radius: 0;
 		font-size: 0.95rem;
 		text-decoration: none;
 	}
@@ -55,12 +247,39 @@ import HeaderLink from "./HeaderLink.astro";
 		color: var(--ink);
 		background: var(--surface);
 	}
+	.theme-toggle {
+		min-height: 38px;
+		padding: 0.45rem 0.65rem;
+		display: inline-flex;
+		align-items: center;
+		gap: 0.35rem;
+		border: 2px outset var(--edge-light);
+		border-radius: 0;
+		background: var(--surface);
+		color: var(--ink);
+		font: inherit;
+		font-size: 0.85rem;
+		font-weight: 700;
+		cursor: pointer;
+		font-family: var(--font-cascadia-code), "Courier New", monospace;
+	}
+	.theme-toggle:hover {
+		background: var(--accent-soft);
+	}
+	.theme-toggle:active {
+		border-style: inset;
+	}
 	@media (max-width: 640px) {
 		nav {
 			align-items: flex-start;
 			flex-direction: column;
 			gap: 0.35rem;
 			padding: 0.75rem 0;
+		}
+		.nav-actions {
+			width: 100%;
+			align-items: flex-start;
+			justify-content: space-between;
 		}
 		.nav-links {
 			width: 100%;
