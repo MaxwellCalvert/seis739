@@ -1,0 +1,47 @@
+---
+interface Props {
+	chart: string;
+}
+
+const { chart } = Astro.props;
+---
+
+<div class="mermaid-container">
+	<pre class="mermaid" data-mermaid-chart>{chart}</pre>
+</div>
+
+<script>
+	import mermaid from "mermaid";
+
+	mermaid.initialize({
+		startOnLoad: false,
+		theme: "neutral",
+	});
+
+	mermaid.run({
+		querySelector: "pre[data-mermaid-chart]",
+	});
+</script>
+
+<style>
+	div.mermaid-container {
+		margin: 1.5rem 0 1.5rem 1rem;
+		padding: 1.25rem;
+		overflow-x: auto;
+		border: 1px solid #c7c7c7;
+		border-left: 4px solid #0054e3;
+		background: #f7f7f7;
+		color-scheme: light;
+	}
+
+	pre.mermaid {
+		margin: 0;
+		overflow-x: auto;
+		background: transparent;
+	}
+
+	pre.mermaid :global(svg) {
+		max-width: 100%;
+		height: auto;
+	}
+</style>

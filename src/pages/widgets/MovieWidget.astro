@@ -1,0 +1,455 @@
+---
+import Widget from "../../components/Widget.astro";
+---
+
+<Widget
+	title="Movie recommender"
+	widgetClass="movie-widget"
+	dataAttribute="data-movie-widget"
+>
+	<div data-movie-public>
+		<label for="movie-search">Search for a movie</label>
+		<input
+			id="movie-search"
+			type="search"
+			data-movie-search
+			placeholder="Type a movie title..."
+			autocomplete="off"
+		/>
+		<p
+			class="movie-status"
+			data-movie-status
+			role="status"
+			aria-live="polite"
+		>
+			Start typing to search TMDB. Recommend me a good movie (or two)!
+		</p>
+		<div
+			class="movie-search-results"
+			data-movie-results
+			aria-label="Movie search results"
+		></div>
+	</div>
+	<div data-movie-host hidden>
+		<label for="movie-sort">Sort recommendations</label>
+		<select data-movie-sort id="movie-sort">
+			<option value="recent">Recently recommended</option>
+			<option value="times-recommended">Times recommended</option>
+			<option value="title-asc">A–Z</option>
+			<option value="title-desc">Z–A</option>
+			<option value="popularity-desc">Popularity: High–Low</option>
+			<option value="popularity-asc">Popularity: Low–High</option>
+		</select>
+		<p
+			class="movie-status"
+			data-movie-host-status
+			role="status"
+			aria-live="polite"
+		>
+			Loading recommendations...
+		</p>
+		<div
+			class="movie-recommendation-list"
+			data-movie-recommendation-list
+		></div>
+	</div>
+	<p class="tmdb-attribution">
+		<a
+			href="https://www.themoviedb.org/"
+			target="_blank"
+			rel="noopener noreferrer"
+		>
+			<img
+				class="tmdb-logo"
+				src="/tmdb-logo.svg"
+				alt="TMDB"
+				width="273"
+				height="35"
+			/>
+		</a>
+		<span>Movie data provided by TMDB.</span>
+		This product uses the TMDB API but is not endorsed or certified by TMDB.
+	</p>
+</Widget>
+
+<script>
+	const movieWidget = document.querySelector("[data-movie-widget]");
+
+	if (movieWidget) {
+		const publicView = movieWidget.querySelector("[data-movie-public]");
+		const hostView = movieWidget.querySelector("[data-movie-host]");
+		const searchInput = movieWidget.querySelector("[data-movie-search]");
+		const searchStatus = movieWidget.querySelector("[data-movie-status]");
+		const searchResults = movieWidget.querySelector("[data-movie-results]");
+		const hostStatus = movieWidget.querySelector(
+			"[data-movie-host-status]",
+		);
+		const recommendationList = movieWidget.querySelector(
+			"[data-movie-recommendation-list]",
+		);
+		const sortSelect = movieWidget.querySelector("[data-movie-sort]");
+		let searchTimer = null;
+		let searchController = null;
+		let hostPage = 1;
+		let hostSort = "recent";
+		let hostHasMore = false;
+		let hostLoading = false;
+		let hostTotalCount = 0;
+		let hostTotalRecommendations = 0;
+		let movieSocket = null;
+		let movieReconnectTimer = null;
+		const recommendedTmdbIds = new Set();
+
+		function setSearchStatus(message) {
+			searchStatus.textContent = message;
+		}
+
+		function setHostStatus(message) {
+			hostStatus.textContent = message;
+		}
+
+		function createPoster(movie) {
+			if (!movie.posterUrl) {
+				const placeholder = document.createElement("div");
+				placeholder.className = "movie-poster-placeholder";
+				placeholder.textContent = "No poster";
+				return placeholder;
+			}
+
+			const image = document.createElement("img");
+			image.src = movie.posterUrl;
+			image.alt = `${movie.title} poster`;
+			image.loading = "lazy";
+			image.referrerPolicy = "no-referrer";
+			return image;
+		}
+
+		function createMovieDetails(movie) {
+			const details = document.createElement("div");
+			details.className = "movie-details";
+
+			const title = document.createElement("strong");
+			title.textContent = movie.title;
+			details.append(title);
+
+			if (movie.releaseYear) {
+				const year = document.createElement("span");
+				year.textContent = String(movie.releaseYear);
+				details.append(year);
+			}
+
+			if (movie.overview) {
+				const overview = document.createElement("p");
+				overview.textContent = movie.overview;
+				details.append(overview);
+			}
+
+			return details;
+		}
+
+		async function recommendMovie(movie, button) {
+			if (recommendedTmdbIds.has(movie.tmdbId)) {
+				setSearchStatus(`You already recommended ${movie.title}.`);
+				button.disabled = true;
+				button.textContent = "Recommended";
+				return;
+			}
+
+			button.disabled = true;
+			setSearchStatus(`Recommending ${movie.title}...`);
+
+			try {
+				const response = await fetch("/api/movie-recommendations", {
+					method: "POST",
+					credentials: "same-origin",
+					headers: {
+						"Content-Type": "application/json",
+					},
+					body: JSON.stringify({ tmdbId: movie.tmdbId }),
+				});
+				const data = await response.json();
+
+				if (response.status === 409) {
+					recommendedTmdbIds.add(movie.tmdbId);
+					setSearchStatus(`You already recommended ${movie.title}.`);
+					button.textContent = "Recommended";
+					return;
+				}
+
+				if (!response.ok) {
+					throw new Error(data.error || "Could not recommend movie");
+				}
+
+				recommendedTmdbIds.add(movie.tmdbId);
+				setSearchStatus(`Recommended ${movie.title}. Thank you!`);
+				button.textContent = "Recommended";
+			} catch (error) {
+				console.error(error);
+				setSearchStatus(
+					"Could not recommend that movie. Please try again.",
+				);
+				button.disabled = false;
+			}
+		}
+
+		function renderSearchResults(movies) {
+			searchResults.replaceChildren();
+
+			if (movies.length === 0) {
+				setSearchStatus("No matching movies found.");
+				return;
+			}
+
+			setSearchStatus(`${movies.length} matching movies found.`);
+
+			for (const movie of movies) {
+				const result = document.createElement("article");
+				result.className = "movie-search-result";
+				result.append(createPoster(movie));
+				result.append(createMovieDetails(movie));
+
+				const recommendButton = document.createElement("button");
+				recommendButton.type = "button";
+				const alreadyRecommended = recommendedTmdbIds.has(movie.tmdbId);
+				recommendButton.textContent = alreadyRecommended
+					? "Recommended"
+					: "Recommend";
+				recommendButton.disabled = alreadyRecommended;
+				recommendButton.addEventListener("click", () =>
+					recommendMovie(movie, recommendButton),
+				);
+				result.append(recommendButton);
+				searchResults.append(result);
+			}
+		}
+
+		async function searchMovies(query) {
+			clearTimeout(searchTimer);
+			searchController?.abort();
+
+			if (query.length < 2) {
+				searchResults.replaceChildren();
+				setSearchStatus("Start typing to search TMDB.");
+				return;
+			}
+
+			searchController = new AbortController();
+			setSearchStatus("Searching TMDB...");
+
+			try {
+				const response = await fetch(
+					`/api/tmdb/search?query=${encodeURIComponent(query)}`,
+					{
+						signal: searchController.signal,
+					},
+				);
+				const data = await response.json();
+
+				if (!response.ok) {
+					throw new Error(data.error || "TMDB search failed");
+				}
+
+				renderSearchResults(data.movies);
+			} catch (error) {
+				if (error.name === "AbortError") {
+					return;
+				}
+
+				console.error(error);
+				setSearchStatus("Could not search TMDB right now.");
+			}
+		}
+
+		function showPublicView() {
+			publicView.hidden = false;
+			hostView.hidden = true;
+		}
+
+		function showHostView() {
+			publicView.hidden = true;
+			hostView.hidden = false;
+		}
+
+		function renderHostRecommendations(recommendations, replace = false) {
+			if (replace) {
+				recommendationList.replaceChildren();
+				recommendationList.scrollTop = 0;
+			}
+
+			if (replace && recommendations.length === 0) {
+				const empty = document.createElement("p");
+				empty.textContent = "No movies have been recommended yet.";
+				recommendationList.append(empty);
+				return;
+			}
+
+			for (const recommendation of recommendations) {
+				recommendationList.append(
+					createHostRecommendationItem(recommendation),
+				);
+			}
+		}
+
+		function createHostRecommendationItem(recommendation) {
+			const item = document.createElement("article");
+			item.className = "movie-recommendation";
+			item.dataset.tmdbId = String(recommendation.tmdbId);
+			item.append(createPoster(recommendation));
+			const details = createMovieDetails(recommendation);
+			const count = document.createElement("span");
+			count.className = "movie-recommendation-count";
+			details.append(count);
+			item.append(details);
+
+			const date = document.createElement("time");
+			item.append(date);
+			updateHostRecommendationItem(item, recommendation);
+			return item;
+		}
+
+		function updateHostRecommendationItem(item, recommendation) {
+			const count = item.querySelector(".movie-recommendation-count");
+			const date = item.querySelector("time");
+			count.textContent =
+				`${recommendation.recommendationCount} recommendation${recommendation.recommendationCount === 1 ? "" : "s"}`;
+			date.dateTime = recommendation.recommendedAt;
+			date.textContent = new Date(
+				recommendation.recommendedAt,
+			).toLocaleDateString();
+		}
+
+		function applyMovieRecommendationUpdate(recommendation) {
+			if (hostView.hidden) {
+				return;
+			}
+
+			const existingItem = recommendationList.querySelector(
+				`[data-tmdb-id="${recommendation.tmdbId}"]`,
+			);
+
+			if (existingItem) {
+				updateHostRecommendationItem(existingItem, recommendation);
+			} else {
+				const emptyState =
+					recommendationList.querySelector(":scope > p");
+				emptyState?.remove();
+				recommendationList.append(
+					createHostRecommendationItem(recommendation),
+				);
+				hostTotalCount += 1;
+			}
+
+			hostTotalRecommendations += 1;
+			setHostStatus(
+				`${hostTotalCount} unique movies · ${hostTotalRecommendations} anonymous recommendations`,
+			);
+		}
+
+		async function loadHostRecommendations(page, replace = false) {
+			if (hostLoading) {
+				return;
+			}
+
+			hostLoading = true;
+			setHostStatus("Loading recommendations...");
+
+			try {
+				const response = await fetch(
+					`/api/movie-recommendations?page=${page}&perPage=10&sort=${encodeURIComponent(hostSort)}`,
+					{
+						credentials: "same-origin",
+						cache: "no-store",
+					},
+				);
+
+				if (response.status === 403) {
+					showPublicView();
+					return;
+				}
+
+				const data = await response.json();
+
+				if (!response.ok) {
+					throw new Error(
+						data.error || "Could not load recommendations",
+					);
+				}
+
+				hostPage = data.pagination.page;
+				hostHasMore = data.pagination.page < data.pagination.totalPages;
+				hostTotalCount = data.pagination.totalCount;
+				hostTotalRecommendations =
+					data.pagination.totalRecommendations;
+				showHostView();
+				renderHostRecommendations(data.recommendations, replace);
+				setHostStatus(
+					`${data.pagination.totalCount} unique movies · ${data.pagination.totalRecommendations} anonymous recommendations`,
+				);
+			} catch (error) {
+				console.error(error);
+				setHostStatus("Could not load recommendations.");
+			} finally {
+				hostLoading = false;
+			}
+		}
+
+		function connectMovieSocket() {
+			clearTimeout(movieReconnectTimer);
+			const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+			movieSocket = new WebSocket(`${protocol}//${location.host}/ws`);
+
+			movieSocket.addEventListener("message", (event) => {
+				if (typeof event.data !== "string") {
+					return;
+				}
+
+				try {
+					const data = JSON.parse(event.data);
+
+					if (data.type === "movie-recommended") {
+						applyMovieRecommendationUpdate(
+							data.recommendation,
+						);
+					}
+				} catch {
+					// Ignore the server's plain-text connection and echo messages.
+				}
+			});
+
+			movieSocket.addEventListener("close", () => {
+				movieReconnectTimer = setTimeout(connectMovieSocket, 2000);
+			});
+
+			movieSocket.addEventListener("error", () => {
+				movieSocket.close();
+			});
+		}
+
+		searchInput.addEventListener("input", () => {
+			clearTimeout(searchTimer);
+			const query = searchInput.value.trim();
+			searchTimer = setTimeout(() => searchMovies(query), 300);
+		});
+
+		sortSelect.addEventListener("change", () => {
+			hostSort = sortSelect.value;
+			hostPage = 1;
+			hostHasMore = false;
+			loadHostRecommendations(1, true);
+		});
+
+		recommendationList.addEventListener("scroll", () => {
+			const nearBottom =
+				recommendationList.scrollTop +
+					recommendationList.clientHeight >=
+				recommendationList.scrollHeight - 100;
+
+			if (nearBottom && hostHasMore && !hostLoading) {
+				loadHostRecommendations(hostPage + 1);
+			}
+		});
+
+		loadHostRecommendations(1, true);
+		connectMovieSocket();
+	}
+</script>

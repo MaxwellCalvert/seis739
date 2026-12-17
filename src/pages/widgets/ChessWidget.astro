@@ -1,0 +1,376 @@
+---
+import Widget from "../../components/Widget.astro";
+---
+
+<Widget
+	title="Shared chess"
+	widgetClass="chess-widget"
+	dataAttribute="data-chess-widget"
+>
+	<p
+		class="chess-status"
+		data-chess-status
+		role="status"
+		aria-live="polite"
+	>
+		Loading chess game...
+	</p>
+	<div
+		class="chess-board"
+		data-chess-board
+		role="grid"
+		aria-label="Shared chess board"
+	></div>
+	<div class="chess-actions">
+		<button
+			type="button"
+			class="reset-button"
+			data-chess-reset
+			hidden
+		>
+			Reset game
+		</button>
+	</div>
+	<h3>Game board</h3>
+	<p>
+		Visitors can move white pieces. The site owner can move black pieces
+		and reset the game.
+	</p>
+</Widget>
+
+<script>
+	const chessWidget = document.querySelector("[data-chess-widget]");
+
+	if (chessWidget) {
+		const boardElement = chessWidget.querySelector("[data-chess-board]");
+		const statusElement = chessWidget.querySelector("[data-chess-status]");
+		const resetButton = chessWidget.querySelector("[data-chess-reset]");
+		const pieceSymbols = {
+			K: "♔",
+			Q: "♕",
+			R: "♖",
+			B: "♗",
+			N: "♘",
+			P: "♙",
+			k: "♚",
+			q: "♛",
+			r: "♜",
+			b: "♝",
+			n: "♞",
+			p: "♟",
+		};
+		let game = null;
+		let isHost = false;
+		let selectedSquare = null;
+		let legalMoveSquares = new Set();
+		let currentRevision = 0;
+		let chessSocket = null;
+		let reconnectTimer = null;
+
+		function setChessStatus(message) {
+			statusElement.textContent = message;
+		}
+
+		function pieceSide(piece) {
+			return piece === piece.toUpperCase() ? "w" : "b";
+		}
+
+		function squareName(square) {
+			const row = Math.floor(square / 8);
+			const column = square % 8;
+			return `${String.fromCharCode(97 + column)}${8 - row}`;
+		}
+
+		function allowedSide() {
+			return isHost ? "b" : "w";
+		}
+
+		function statusMessage() {
+			if (!game) {
+				return "Loading chess game...";
+			}
+
+			if (game.status === "checkmate") {
+				const winner = game.checkmateSide === "w" ? "Black" : "White";
+				return `Checkmate — ${winner} wins.`;
+			}
+
+			if (game.status === "stalemate") {
+				return "Stalemate — no moves are allowed.";
+			}
+
+			const turnName = game.turn === "w" ? "White" : "Black";
+
+			if (game.turn === allowedSide()) {
+				return isHost
+					? `Host turn — move ${turnName}.`
+					: `Your turn — move ${turnName}.`;
+			}
+
+			return isHost
+				? "Waiting for a public visitor to move White."
+				: "Waiting for the host to move Black.";
+		}
+
+		function applyChessGame(nextGame, host) {
+			const revision = Number(nextGame.revision);
+
+			if (revision < currentRevision) {
+				return;
+			}
+
+			currentRevision = revision;
+			game = nextGame;
+			isHost = host === true;
+			selectedSquare = null;
+			legalMoveSquares.clear();
+			resetButton.hidden = !isHost;
+			renderChessBoard();
+			setChessStatus(statusMessage());
+		}
+
+		function renderChessBoard() {
+			if (!game) {
+				return;
+			}
+
+			boardElement.replaceChildren();
+
+			for (let square = 0; square < 64; square += 1) {
+				const row = Math.floor(square / 8);
+				const column = square % 8;
+				const piece = game.board[square];
+				const button = document.createElement("button");
+				const name = squareName(square);
+
+				button.type = "button";
+				button.className =
+					(row + column) % 2 === 0 ? "light-square" : "dark-square";
+				button.dataset.square = String(square);
+				button.setAttribute("role", "gridcell");
+				button.setAttribute(
+					"aria-label",
+					piece
+						? `${name}, ${pieceSide(piece) === "w" ? "white" : "black"} ${piece}`
+						: `${name}, empty`,
+				);
+
+				if (piece) {
+					const pieceSymbol = document.createElement("span");
+					pieceSymbol.className = "piece-symbol";
+					pieceSymbol.textContent = pieceSymbols[piece];
+					button.append(pieceSymbol);
+					button.classList.add(
+						pieceSide(piece) === "w"
+							? "white-piece"
+							: "black-piece",
+					);
+				}
+
+				if (selectedSquare === square) {
+					button.classList.add("selected-square");
+				}
+
+				if (legalMoveSquares.has(square)) {
+					button.classList.add("legal-move");
+
+					if (piece) {
+						button.classList.add("legal-capture");
+					}
+				}
+
+				button.addEventListener("click", () =>
+					selectChessSquare(square),
+				);
+				boardElement.append(button);
+			}
+		}
+
+		async function loadChessGame() {
+			setChessStatus("Loading chess game...");
+
+			try {
+				const response = await fetch("/api/chess-game?id=main", {
+					credentials: "same-origin",
+					cache: "no-store",
+				});
+				const data = await response.json();
+
+				if (!response.ok) {
+					throw new Error(data.error || "Could not load chess game");
+				}
+
+				applyChessGame(data.game, data.host);
+			} catch (error) {
+				console.error(error);
+				setChessStatus("Could not load the shared chess game.");
+			}
+		}
+
+		async function selectChessSquare(square) {
+			if (
+				!game ||
+				game.status !== "active" ||
+				game.turn !== allowedSide()
+			) {
+				setChessStatus(statusMessage());
+				return;
+			}
+
+			const piece = game.board[square];
+
+			if (selectedSquare === null) {
+				if (piece && pieceSide(piece) === allowedSide()) {
+					selectedSquare = square;
+					legalMoveSquares = new Set(
+						game.legalMoves
+							.filter((move) => move.from === square)
+							.map((move) => move.to),
+					);
+					renderChessBoard();
+					setChessStatus(`Selected ${squareName(square)}.`);
+				} else {
+					setChessStatus(
+						`Select a ${allowedSide() === "w" ? "white" : "black"} piece.`,
+					);
+				}
+				return;
+			}
+
+			if (selectedSquare === square) {
+				selectedSquare = null;
+				legalMoveSquares.clear();
+				renderChessBoard();
+				setChessStatus(statusMessage());
+				return;
+			}
+
+			if (piece && pieceSide(piece) === allowedSide()) {
+				selectedSquare = square;
+				legalMoveSquares = new Set(
+					game.legalMoves
+						.filter((move) => move.from === square)
+						.map((move) => move.to),
+				);
+				renderChessBoard();
+				setChessStatus(`Selected ${squareName(square)}.`);
+				return;
+			}
+
+			const from = squareName(selectedSquare);
+			const to = squareName(square);
+			selectedSquare = null;
+			legalMoveSquares.clear();
+			setChessStatus("Checking move...");
+
+			try {
+				const response = await fetch("/api/chess-game/moves", {
+					method: "POST",
+					credentials: "same-origin",
+					headers: {
+						"Content-Type": "application/json",
+					},
+					body: JSON.stringify({
+						gameId: "main",
+						from,
+						to,
+						promotion: "q",
+					}),
+				});
+				const data = await response.json();
+
+				if (!response.ok) {
+					throw new Error(data.error || "Illegal chess move");
+				}
+
+				applyChessGame(data.game, data.host);
+			} catch (error) {
+				console.error(error);
+				setChessStatus(
+					error.message === "Illegal chess move"
+						? "That move is not legal."
+						: "Could not make that move.",
+				);
+				renderChessBoard();
+			}
+		}
+
+		async function resetChessGame() {
+			if (!isHost) {
+				return;
+			}
+
+			setChessStatus("Resetting chess game...");
+
+			try {
+				const response = await fetch("/api/chess-game/reset", {
+					method: "POST",
+					credentials: "same-origin",
+					headers: {
+						"Content-Type": "application/json",
+					},
+					body: JSON.stringify({ gameId: "main" }),
+				});
+				const data = await response.json();
+
+				if (!response.ok) {
+					throw new Error(data.error || "Could not reset chess game");
+				}
+
+				applyChessGame(data.game, data.host);
+			} catch (error) {
+				console.error(error);
+				setChessStatus("Could not reset the chess game.");
+			}
+		}
+
+		function connectChessSocket() {
+			clearTimeout(reconnectTimer);
+			const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+			chessSocket = new WebSocket(`${protocol}//${location.host}/ws`);
+
+			chessSocket.addEventListener("open", () => {
+				loadChessGame();
+			});
+
+			chessSocket.addEventListener("message", (event) => {
+				if (typeof event.data !== "string") {
+					return;
+				}
+
+				try {
+					const data = JSON.parse(event.data);
+
+					if (data.type === "chess-updated") {
+						applyChessGame(data.game, isHost);
+					}
+				} catch {
+					// Ignore the server's plain-text connection and echo messages.
+				}
+			});
+
+			chessSocket.addEventListener("close", () => {
+				reconnectTimer = setTimeout(connectChessSocket, 2000);
+			});
+
+			chessSocket.addEventListener("error", () => {
+				chessSocket.close();
+			});
+		}
+
+		resetButton.addEventListener("click", resetChessGame);
+		document.addEventListener("pointerdown", (event) => {
+			if (
+				selectedSquare !== null &&
+				!boardElement.contains(event.target)
+			) {
+				selectedSquare = null;
+				legalMoveSquares.clear();
+				renderChessBoard();
+				setChessStatus(statusMessage());
+			}
+		});
+		loadChessGame();
+		connectChessSocket();
+	}
+</script>

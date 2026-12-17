@@ -1,0 +1,393 @@
+---
+import Widget from "../../components/Widget.astro";
+---
+
+<Widget
+	title="Creative tool"
+	widgetClass="sketch-widget"
+	dataAttribute="data-sketch-widget"
+>
+	<canvas
+		data-sketch-board
+		width="320"
+		height="320"
+		aria-label="Shared 32 by 32 pixel sketch board"
+	></canvas>
+	<div class="sketch-controls">
+		<p>Choose a color</p>
+		<div
+			class="color-palette"
+			data-sketch-palette
+			aria-label="Drawing colors"
+		></div>
+		<p
+			class="sketch-status"
+			data-sketch-status
+			role="status"
+			aria-live="polite"
+		>
+			Loading board...
+		</p>
+		<button
+			type="button"
+			class="reset-button"
+			data-sketch-clear
+			hidden
+		>
+			Clear board
+		</button>
+	</div>
+	<h3>Sketch pad</h3>
+	<p>
+		Click a pixel to draw. Every visitor shares this board, and each
+		visitor has a short cooldown between changes.
+	</p>
+</Widget>
+
+<script>
+	const widget = document.querySelector("[data-sketch-widget]");
+
+	if (widget) {
+		const canvas = widget.querySelector("[data-sketch-board]");
+		const paletteElement = widget.querySelector("[data-sketch-palette]");
+		const statusElement = widget.querySelector("[data-sketch-status]");
+		const clearButton = widget.querySelector("[data-sketch-clear]");
+		const context = canvas.getContext("2d");
+		const pixels = new Map();
+		const pixelRevisions = new Map();
+		const paletteButtons = [];
+		let board = null;
+		let selectedColor = "#000000";
+		let isHost = false;
+		let cooldownUntil = 0;
+		let cooldownInterval = null;
+		let drawInFlight = false;
+		let socket = null;
+		let reconnectTimer = null;
+
+		function setStatus(message) {
+			statusElement.textContent = message;
+		}
+
+		function updateCooldown() {
+			if (isHost) {
+				canvas.classList.remove("cooldown");
+				canvas.setAttribute("aria-disabled", "false");
+				setStatus("Host mode — draw without a cooldown.");
+				clearInterval(cooldownInterval);
+				cooldownInterval = null;
+				return;
+			}
+
+			const remainingSeconds = Math.max(
+				0,
+				Math.ceil((cooldownUntil - Date.now()) / 1000),
+			);
+
+			if (remainingSeconds === 0) {
+				canvas.classList.remove("cooldown");
+				canvas.setAttribute("aria-disabled", "false");
+				setStatus("Ready — click a pixel to draw.");
+				clearInterval(cooldownInterval);
+				cooldownInterval = null;
+				return;
+			}
+
+			canvas.classList.add("cooldown");
+			canvas.setAttribute("aria-disabled", "true");
+			setStatus(`Please wait ${remainingSeconds}s before drawing again.`);
+		}
+
+		function startCooldown(seconds) {
+			if (isHost) {
+				clearInterval(cooldownInterval);
+				cooldownInterval = null;
+				updateCooldown();
+				return;
+			}
+
+			const safeSeconds = Number.isFinite(seconds)
+				? Math.max(0, Math.ceil(seconds))
+				: 0;
+
+			cooldownUntil = Date.now() + safeSeconds * 1000;
+			clearInterval(cooldownInterval);
+			updateCooldown();
+
+			if (safeSeconds > 0) {
+				cooldownInterval = setInterval(updateCooldown, 250);
+			}
+		}
+
+		function renderBoard() {
+			if (!board || !context) {
+				return;
+			}
+
+			const pixelSize = canvas.width / board.width;
+			context.clearRect(0, 0, canvas.width, canvas.height);
+			context.fillStyle = "#ffffff";
+			context.fillRect(0, 0, canvas.width, canvas.height);
+
+			for (const pixel of pixels.values()) {
+				context.fillStyle = pixel.color;
+				context.fillRect(
+					pixel.x * pixelSize,
+					pixel.y * pixelSize,
+					pixelSize,
+					pixelSize,
+				);
+			}
+
+			context.strokeStyle = "rgba(23, 32, 51, 0.12)";
+			context.lineWidth = 1;
+
+			for (let index = 0; index <= board.width; index += 1) {
+				const position = index * pixelSize + 0.5;
+				context.beginPath();
+				context.moveTo(position, 0);
+				context.lineTo(position, canvas.height);
+				context.stroke();
+			}
+
+			for (let index = 0; index <= board.height; index += 1) {
+				const position = index * pixelSize + 0.5;
+				context.beginPath();
+				context.moveTo(0, position);
+				context.lineTo(canvas.width, position);
+				context.stroke();
+			}
+		}
+
+		function applyPixel(pixel) {
+			const key = `${pixel.x}:${pixel.y}`;
+			const revision = Number(pixel.revision);
+			const currentRevision = pixelRevisions.get(key) ?? 0;
+
+			if (revision < currentRevision) {
+				return;
+			}
+
+			pixelRevisions.set(key, revision);
+			pixels.set(key, {
+				x: pixel.x,
+				y: pixel.y,
+				color: pixel.color,
+				revision,
+			});
+		}
+
+		function selectColor(color) {
+			selectedColor = color;
+
+			for (const button of paletteButtons) {
+				const selected = button.dataset.color === color;
+				button.classList.toggle("selected", selected);
+				button.setAttribute(
+					"aria-pressed",
+					selected ? "true" : "false",
+				);
+			}
+		}
+
+		function createPalette(colors) {
+			paletteElement.replaceChildren();
+			paletteButtons.length = 0;
+
+			for (const color of colors) {
+				const button = document.createElement("button");
+				button.type = "button";
+				button.className = "color-swatch";
+				button.dataset.color = color;
+				button.style.setProperty("--swatch", color);
+				button.setAttribute("aria-label", `Select ${color}`);
+				button.addEventListener("click", () => selectColor(color));
+				paletteElement.append(button);
+				paletteButtons.push(button);
+			}
+
+			selectColor(colors[0]);
+		}
+
+		async function loadBoard() {
+			setStatus("Loading board...");
+
+			try {
+				const response = await fetch("/api/sketch-board?board=main", {
+					credentials: "same-origin",
+					cache: "no-store",
+				});
+				const data = await response.json();
+
+				if (!response.ok) {
+					throw new Error(data.error || "Could not load board");
+				}
+
+				board = data.board;
+				isHost = data.host === true;
+				clearButton.hidden = !isHost;
+				canvas.width = board.width * 10;
+				canvas.height = board.height * 10;
+				pixels.clear();
+				pixelRevisions.clear();
+
+				for (const pixel of data.pixels) {
+					applyPixel(pixel);
+				}
+
+				createPalette(board.palette);
+				renderBoard();
+				startCooldown(data.cooldown.retryAfterSeconds);
+			} catch (error) {
+				console.error(error);
+				setStatus("Could not load the shared board.");
+			}
+		}
+
+		async function clearBoard() {
+			if (!isHost || !board) {
+				return;
+			}
+
+			clearButton.disabled = true;
+			setStatus("Clearing board...");
+
+			try {
+				const response = await fetch("/api/sketch-board/clear", {
+					method: "POST",
+					credentials: "same-origin",
+					headers: {
+						"Content-Type": "application/json",
+					},
+					body: JSON.stringify({ boardId: board.id }),
+				});
+				const data = await response.json();
+
+				if (!response.ok) {
+					throw new Error(data.error || "Could not clear board");
+				}
+
+				pixels.clear();
+				pixelRevisions.clear();
+				renderBoard();
+				setStatus("Board cleared.");
+			} catch (error) {
+				console.error(error);
+				setStatus("Could not clear the board. Please try again.");
+			} finally {
+				clearButton.disabled = false;
+			}
+		}
+
+		async function drawPixel(event) {
+			if (
+				!board ||
+				drawInFlight ||
+				(!isHost && Date.now() < cooldownUntil)
+			) {
+				return;
+			}
+
+			const bounds = canvas.getBoundingClientRect();
+			const x = Math.floor(
+				((event.clientX - bounds.left) / bounds.width) * board.width,
+			);
+			const y = Math.floor(
+				((event.clientY - bounds.top) / bounds.height) * board.height,
+			);
+
+			if (x < 0 || x >= board.width || y < 0 || y >= board.height) {
+				return;
+			}
+
+			drawInFlight = true;
+			setStatus("Saving pixel...");
+
+			try {
+				const response = await fetch("/api/sketch-board/pixels", {
+					method: "POST",
+					credentials: "same-origin",
+					headers: {
+						"Content-Type": "application/json",
+					},
+					body: JSON.stringify({
+						boardId: board.id,
+						x,
+						y,
+						color: selectedColor,
+					}),
+				});
+				const data = await response.json();
+
+				if (response.status === 429) {
+					startCooldown(data.retryAfterSeconds);
+					return;
+				}
+
+				if (!response.ok) {
+					throw new Error(data.error || "Could not update pixel");
+				}
+
+				applyPixel(data.pixel);
+				renderBoard();
+				startCooldown(data.cooldown.retryAfterSeconds);
+			} catch (error) {
+				console.error(error);
+				setStatus("Could not save that pixel. Please try again.");
+			} finally {
+				drawInFlight = false;
+			}
+		}
+
+		function connectSocket() {
+			clearTimeout(reconnectTimer);
+			const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+			socket = new WebSocket(`${protocol}//${location.host}/ws`);
+
+			socket.addEventListener("open", () => {
+				loadBoard();
+			});
+
+			socket.addEventListener("message", (event) => {
+				if (typeof event.data !== "string") {
+					return;
+				}
+
+				try {
+					const data = JSON.parse(event.data);
+
+					if (
+						data.type === "pixel-updated" &&
+						data.boardId === "main"
+					) {
+						applyPixel(data);
+						renderBoard();
+					} else if (
+						data.type === "sketch-board-cleared" &&
+						data.boardId === "main"
+					) {
+						pixels.clear();
+						pixelRevisions.clear();
+						renderBoard();
+						setStatus("Board cleared by the host.");
+					}
+				} catch {
+					// Ignore the server's plain-text connection and echo messages.
+				}
+			});
+
+			socket.addEventListener("close", () => {
+				reconnectTimer = setTimeout(connectSocket, 2000);
+			});
+
+			socket.addEventListener("error", () => {
+				socket.close();
+			});
+		}
+
+		canvas.addEventListener("pointerdown", drawPixel);
+		clearButton.addEventListener("click", clearBoard);
+		loadBoard();
+		connectSocket();
+	}
+</script>

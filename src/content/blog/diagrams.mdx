@@ -1,0 +1,250 @@
+---
+title: 'Site Diagrams'
+description: 'UML class and sequence diagrams for the website.'
+pubDate: 'Dec 17 2026'
+heroImage: '../../assets/blog-placeholder-2.jpg'
+---
+
+import Mermaid from '../../components/Mermaid.astro';
+
+These diagrams describe the main server, database, external-service, and browser
+relationships used by the website.
+
+## High-level system flow
+
+This diagram shows the basic flow of requests and live updates through the
+application.
+
+<Mermaid chart={`flowchart LR
+    Visitor["Visitor browser"]
+    Host["Host browser"]
+    Caddy["Caddy reverse proxy"]
+    Astro["Astro frontend server"]
+    Express["Express middleware and API"]
+    WebSocket["WebSocket hub"]
+    Postgres["Postgres database"]
+    TMDB["TMDB API"]
+
+    Visitor -->|"HTTPS requests"| Caddy
+    Host -->|"HTTPS requests"| Caddy
+    Caddy -->|"Static pages and assets"| Astro
+    Caddy -->|"API and WebSocket traffic"| Express
+    Astro -->|"Rendered frontend"| Visitor
+    Astro -->|"Rendered frontend"| Host
+    Express -->|"Read and write application data"| Postgres
+    Express -->|"Movie search and details"| TMDB
+    Express -->|"Live updates"| WebSocket
+    WebSocket -->|"Viewer count and widget updates"| Visitor
+    WebSocket -->|"Viewer count and widget updates"| Host
+`} />
+
+## UML class diagram
+
+The class diagram shows the major application objects and the relationships
+between the Express server, widget APIs, database tables, and external services.
+
+<Mermaid chart={`classDiagram
+    direction LR
+
+    class ExpressServer {
+        +app: Express
+        +server: HTTPServer
+        +wss: WebSocketServer
+        +listen()
+        +getHealth()
+        +authenticateHost()
+        +getTelemetry()
+    }
+
+    class HostAuthentication {
+        +HOST_AUTH_TOKEN
+        +isValidHostToken(token)
+        +isHostRequest(request)
+        +signHostCookie()
+        +verifyHostCookie(value)
+    }
+
+    class ChessAPI {
+        +getGame(gameId)
+        +makeMove(gameId, from, to, promotion)
+        +resetGame(gameId)
+    }
+
+    class SketchAPI {
+        +getBoard(boardId)
+        +updatePixel(boardId, x, y, color)
+        +clearBoard(boardId)
+    }
+
+    class MovieAPI {
+        +searchMovies(query)
+        +recommendMovie(tmdbId)
+        +getRecommendations(page, perPage, sort)
+    }
+
+    class WebSocketHub {
+        +clients: Set
+        +broadcastViewerCount()
+        +broadcastChessUpdate()
+        +broadcastPixelUpdate()
+        +broadcastSketchBoardClear()
+        +broadcastMovieRecommendation()
+        +broadcastTelemetryUpdate()
+    }
+
+    class PostgresDatabase {
+        +query(sql, parameters)
+        +connect()
+    }
+
+    class ChessGame {
+        +id: string
+        +positionFen: string
+        +status: string
+        +checkmateSide: string
+        +revision: number
+    }
+
+    class SketchBoard {
+        +id: string
+        +width: number
+        +height: number
+        +cooldownSeconds: number
+        +palette: string[]
+    }
+
+    class SketchPixel {
+        +boardId: string
+        +x: number
+        +y: number
+        +color: string
+        +revision: number
+    }
+
+    class MovieRecommendation {
+        +tmdbId: number
+        +title: string
+        +releaseYear: number
+        +posterPath: string
+        +popularity: number
+        +recommendedAt: Date
+    }
+
+    class WidgetTelemetry {
+        +chessMovesTotal: number
+        +squaresColoredTotal: number
+        +movieRecommendationsTotal: number
+        +uniqueMoviesRecommended: number
+        +mostRecommendedMovie: MovieRecommendation
+    }
+
+    class TMDBService {
+        +searchMovies(query)
+        +getMovie(tmdbId)
+    }
+
+    class BrowserClient {
+        +loadPage()
+        +openWebSocket()
+        +makeChessMove()
+        +drawPixel()
+        +recommendMovie()
+    }
+
+    ExpressServer *-- HostAuthentication
+    ExpressServer *-- ChessAPI
+    ExpressServer *-- SketchAPI
+    ExpressServer *-- MovieAPI
+    ExpressServer *-- WebSocketHub
+    ExpressServer --> PostgresDatabase
+    ExpressServer --> TMDBService
+    BrowserClient --> ExpressServer : HTTP
+    BrowserClient --> WebSocketHub : WebSocket
+    ChessAPI --> ChessGame
+    SketchAPI --> SketchBoard
+    SketchBoard "1" *-- "0..*" SketchPixel
+    MovieAPI --> MovieRecommendation
+    ExpressServer --> WidgetTelemetry
+    PostgresDatabase o-- ChessGame
+    PostgresDatabase o-- SketchBoard
+    PostgresDatabase o-- MovieRecommendation
+    PostgresDatabase o-- WidgetTelemetry
+`} />
+
+## UML sequence diagram
+
+The sequence diagram shows a public visitor using the chess and sketch widgets,
+and the host viewing live telemetry.
+
+<Mermaid chart={`sequenceDiagram
+    autonumber
+    actor Visitor
+    participant Browser
+    participant Express
+    participant Postgres
+    participant WebSocket
+    participant TMDB
+    actor Host
+
+    Visitor->>Browser: Open website
+    Browser->>Express: GET /api/chess-game?id=main
+    Express->>Postgres: SELECT chess game
+    Postgres-->>Express: Current position and revision
+    Express-->>Browser: Game state and legal moves
+
+    Browser->>WebSocket: Open /ws connection
+    WebSocket-->>Browser: connected
+    WebSocket-->>Browser: viewer-count
+
+    Visitor->>Browser: Choose a legal White move
+    Browser->>Express: POST /api/chess-game/moves
+    Express->>Postgres: BEGIN transaction
+    Express->>Postgres: Lock chess game and validate move
+    Express->>Postgres: UPDATE chess game
+    Express->>Postgres: Increment chess move telemetry
+    Express->>Postgres: COMMIT
+    Postgres-->>Express: Updated game and telemetry
+    Express-->>Browser: Updated game
+    Express-->>WebSocket: Broadcast chess-updated
+    Express-->>WebSocket: Broadcast telemetry-updated
+    WebSocket-->>Host: Updated chess state
+    WebSocket-->>Host: Updated telemetry
+
+    Visitor->>Browser: Search for a movie
+    Browser->>Express: GET /api/tmdb/search?query=...
+    Express->>TMDB: Search movie endpoint
+    TMDB-->>Express: Top movie results
+    Express-->>Browser: Five search results
+
+    Visitor->>Browser: Recommend a movie
+    Browser->>Express: POST /api/movie-recommendations
+    Express->>TMDB: GET /movie/{tmdbId}
+    TMDB-->>Express: Current movie details
+    Express->>Postgres: INSERT recommendation
+    Express->>Postgres: Update recommendation telemetry
+    Postgres-->>Express: Recommendation and aggregate count
+    Express-->>Browser: Created recommendation
+    Express-->>WebSocket: Broadcast movie-recommended
+    Express-->>WebSocket: Broadcast telemetry-updated
+    WebSocket-->>Host: Recommendation update
+    WebSocket-->>Host: Updated telemetry
+
+    Visitor->>Browser: Click a sketch pixel
+    Browser->>Express: POST /api/sketch-board/pixels
+    Express->>Postgres: Check cooldown and update pixel
+    Express->>Postgres: Increment squares-colored telemetry
+    Postgres-->>Express: Pixel and telemetry
+    Express-->>Browser: Updated pixel and cooldown
+    Express-->>WebSocket: Broadcast pixel-updated
+    Express-->>WebSocket: Broadcast telemetry-updated
+    WebSocket-->>Host: Updated pixel
+    WebSocket-->>Host: Updated telemetry
+
+    Host->>Browser: Open host-authenticated page
+    Browser->>Express: GET /api/telemetry
+    Express->>Postgres: SELECT widget telemetry
+    Postgres-->>Express: Aggregate widget metrics
+    Express-->>Browser: Telemetry and viewer count
+    WebSocket-->>Browser: Live viewer-count updates
+    WebSocket-->>Browser: Live telemetry-updated messages
+`} />

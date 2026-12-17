@@ -1,0 +1,20 @@
+---
+interface Props {
+	title: string;
+	widgetClass: string;
+	dataAttribute: string;
+}
+
+const { title, widgetClass, dataAttribute } = Astro.props;
+const dataAttributes = { [dataAttribute]: "" };
+---
+
+<article
+	class:list={["widget-card", widgetClass]}
+	{...dataAttributes}
+>
+	<div class="widget-topline">
+		<span>{title}</span>
+	</div>
+	<slot />
+</article>
