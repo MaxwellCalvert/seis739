@@ -1,5 +1,9 @@
 # SEIS 739 Semester Project
 
+Below are some basic instructions for running the necessary servers locally. You will also need a connected database, which I did not include instructions for. 
+
+Please visit src/content/blog to find documentation for my API routes as well as a markdown file containing Mermaid syntax for my architecture diagrams. These diagrams display correctly on the site, but not when viewed in GitHub. The API documentation is perfectly viewable in GitHub. Images of the diagrams can also be found in my presentation submitted elsewhere.
+
 ## Local application
 
 Astro serves the front end from `src/`. Express listens on port 3000 and provides:
