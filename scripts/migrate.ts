@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 import pg from 'pg';
 
 const connectionString = process.env.DATABASE_URL;
@@ -11,13 +11,21 @@ if (!connectionString) {
 const pool = new pg.Pool({ connectionString });
 
 try {
-  const migration = await readFile(
-    new URL('../sql/001_posts.sql', import.meta.url),
-    'utf8',
-  );
+  const sqlDirectory = new URL('../sql/', import.meta.url);
+  const migrationFiles = (await readdir(sqlDirectory))
+    .filter((fileName) => fileName.endsWith('.sql'))
+    .sort();
 
-  await pool.query(migration);
-  console.log('Database migration completed');
+  for (const fileName of migrationFiles) {
+    const migration = await readFile(
+      new URL(fileName, sqlDirectory),
+      'utf8',
+    );
+    await pool.query(migration);
+    console.log(`Applied ${fileName}`);
+  }
+
+  console.log('Database migrations completed');
 } finally {
   await pool.end();
 }

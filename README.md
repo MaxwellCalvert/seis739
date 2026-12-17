@@ -14,6 +14,35 @@ Create the table and seed a sample row:
 npm run db:migrate
 ```
 
+Copy `.env.example` to `.env` and replace both secrets with independent random
+values of at least 32 characters:
+
+```sh
+cp .env.example .env
+```
+
+### Host authentication
+
+The sketch board has no login page. The host authenticates by providing the
+`HOST_AUTH_TOKEN` to the browser once:
+
+```js
+fetch('/api/host/auth', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  credentials: 'same-origin',
+  body: JSON.stringify({ token: 'YOUR_HOST_AUTH_TOKEN' }),
+}).then((response) => response.json())
+```
+
+Run that command in the browser console while on `https://localhost`. The server
+checks the token and sets a signed, HTTP-only host cookie. Reload the page after
+authentication. The board API reports host mode, and the server bypasses the
+visitor cooldown for that browser.
+
+The host token is not embedded in the front end. The host cookie is signed, and
+the server performs the host check on every board request and pixel update.
+
 Start the application:
 
 ```sh

@@ -127,18 +127,40 @@ import { SITE_DESCRIPTION, SITE_TITLE } from "../consts";
 					</p>
 				</div>
 				<div class="widget-grid">
-					<article class="widget-card">
+					<article class="widget-card chess-widget" data-chess-widget>
 						<div class="widget-topline">
-							<span>Mini game</span>
-							<span class="status-dot">Preview</span>
+							<span>Shared chess</span>
+							<span class="status-dot">Live</span>
 						</div>
-						<div class="game-preview" aria-hidden="true">
-							<span></span><span></span><span></span>
-							<span></span><span class="active"></span><span></span>
-							<span></span><span></span><span></span>
+						<p
+							class="chess-status"
+							data-chess-status
+							role="status"
+							aria-live="polite"
+						>
+							Loading chess game...
+						</p>
+						<div
+							class="chess-board"
+							data-chess-board
+							role="grid"
+							aria-label="Shared chess board"
+						></div>
+						<div class="chess-actions">
+							<button
+								type="button"
+								class="reset-button"
+								data-chess-reset
+								hidden
+							>
+								Reset game
+							</button>
 						</div>
 						<h3>Game board</h3>
-						<p>A compact space for a future puzzle or board game.</p>
+						<p>
+							Visitors can move white pieces. The authenticated host can
+							move black pieces and reset the game.
+						</p>
 					</article>
 					<article class="widget-card">
 						<div class="widget-topline">
@@ -152,16 +174,38 @@ import { SITE_DESCRIPTION, SITE_TITLE } from "../consts";
 						<h3>Focus timer</h3>
 						<p>A simple timer concept for a future productivity widget.</p>
 					</article>
-					<article class="widget-card">
+					<article class="widget-card sketch-widget" data-sketch-widget>
 						<div class="widget-topline">
 							<span>Creative tool</span>
-							<span class="status-dot">Preview</span>
+							<span class="status-dot">Live</span>
 						</div>
-						<div class="sketch-preview" aria-hidden="true">
-							<i></i><i></i><i></i>
+						<canvas
+							data-sketch-board
+							width="320"
+							height="320"
+							aria-label="Shared 32 by 32 pixel sketch board"
+						></canvas>
+						<div class="sketch-controls">
+							<p>Choose a color</p>
+							<div
+								class="color-palette"
+								data-sketch-palette
+								aria-label="Drawing colors"
+							></div>
+							<p
+								class="sketch-status"
+								data-sketch-status
+								role="status"
+								aria-live="polite"
+							>
+								Loading board...
+							</p>
 						</div>
 						<h3>Sketch pad</h3>
-						<p>A visual home for a future drawing or whiteboard tool.</p>
+						<p>
+							Click a pixel to draw. Every visitor shares this board, and
+							each visitor has a short cooldown between changes.
+						</p>
 					</article>
 				</div>
 			</section>
@@ -207,3 +251,635 @@ import { SITE_DESCRIPTION, SITE_TITLE } from "../consts";
 		<Footer />
 	</body>
 </html>
+
+<script>
+	const widget = document.querySelector('[data-sketch-widget]');
+
+	if (widget) {
+		const canvas = widget.querySelector('[data-sketch-board]');
+		const paletteElement = widget.querySelector('[data-sketch-palette]');
+		const statusElement = widget.querySelector('[data-sketch-status]');
+		const context = canvas.getContext('2d');
+		const pixels = new Map();
+		const pixelRevisions = new Map();
+		const paletteButtons = [];
+		let board = null;
+		let selectedColor = '#000000';
+		let isHost = false;
+		let cooldownUntil = 0;
+		let cooldownInterval = null;
+		let drawInFlight = false;
+		let socket = null;
+		let reconnectTimer = null;
+
+		function setStatus(message) {
+			statusElement.textContent = message;
+		}
+
+		function updateCooldown() {
+			if (isHost) {
+				canvas.classList.remove('cooldown');
+				canvas.setAttribute('aria-disabled', 'false');
+				setStatus('Host mode — draw without a cooldown.');
+				clearInterval(cooldownInterval);
+				cooldownInterval = null;
+				return;
+			}
+
+			const remainingSeconds = Math.max(
+				0,
+				Math.ceil((cooldownUntil - Date.now()) / 1000),
+			);
+
+			if (remainingSeconds === 0) {
+				canvas.classList.remove('cooldown');
+				canvas.setAttribute('aria-disabled', 'false');
+				setStatus('Ready — click a pixel to draw.');
+				clearInterval(cooldownInterval);
+				cooldownInterval = null;
+				return;
+			}
+
+			canvas.classList.add('cooldown');
+			canvas.setAttribute('aria-disabled', 'true');
+			setStatus(`Please wait ${remainingSeconds}s before drawing again.`);
+		}
+
+		function startCooldown(seconds) {
+			if (isHost) {
+				clearInterval(cooldownInterval);
+				cooldownInterval = null;
+				updateCooldown();
+				return;
+			}
+
+			const safeSeconds = Number.isFinite(seconds)
+				? Math.max(0, Math.ceil(seconds))
+				: 0;
+
+			cooldownUntil = Date.now() + safeSeconds * 1000;
+			clearInterval(cooldownInterval);
+			updateCooldown();
+
+			if (safeSeconds > 0) {
+				cooldownInterval = setInterval(updateCooldown, 250);
+			}
+		}
+
+		function renderBoard() {
+			if (!board || !context) {
+				return;
+			}
+
+			const pixelSize = canvas.width / board.width;
+			context.clearRect(0, 0, canvas.width, canvas.height);
+			context.fillStyle = '#ffffff';
+			context.fillRect(0, 0, canvas.width, canvas.height);
+
+			for (const pixel of pixels.values()) {
+				context.fillStyle = pixel.color;
+				context.fillRect(
+					pixel.x * pixelSize,
+					pixel.y * pixelSize,
+					pixelSize,
+					pixelSize,
+				);
+			}
+
+			context.strokeStyle = 'rgba(23, 32, 51, 0.12)';
+			context.lineWidth = 1;
+
+			for (let index = 0; index <= board.width; index += 1) {
+				const position = index * pixelSize + 0.5;
+				context.beginPath();
+				context.moveTo(position, 0);
+				context.lineTo(position, canvas.height);
+				context.stroke();
+			}
+
+			for (let index = 0; index <= board.height; index += 1) {
+				const position = index * pixelSize + 0.5;
+				context.beginPath();
+				context.moveTo(0, position);
+				context.lineTo(canvas.width, position);
+				context.stroke();
+			}
+		}
+
+		function applyPixel(pixel) {
+			const key = `${pixel.x}:${pixel.y}`;
+			const revision = Number(pixel.revision);
+			const currentRevision = pixelRevisions.get(key) ?? 0;
+
+			if (revision < currentRevision) {
+				return;
+			}
+
+			pixelRevisions.set(key, revision);
+			pixels.set(key, {
+				x: pixel.x,
+				y: pixel.y,
+				color: pixel.color,
+				revision,
+			});
+		}
+
+		function selectColor(color) {
+			selectedColor = color;
+
+			for (const button of paletteButtons) {
+				const selected = button.dataset.color === color;
+				button.classList.toggle('selected', selected);
+				button.setAttribute('aria-pressed', selected ? 'true' : 'false');
+			}
+		}
+
+		function createPalette(colors) {
+			paletteElement.replaceChildren();
+			paletteButtons.length = 0;
+
+			for (const color of colors) {
+				const button = document.createElement('button');
+				button.type = 'button';
+				button.className = 'color-swatch';
+				button.dataset.color = color;
+				button.style.setProperty('--swatch', color);
+				button.setAttribute('aria-label', `Select ${color}`);
+				button.addEventListener('click', () => selectColor(color));
+				paletteElement.append(button);
+				paletteButtons.push(button);
+			}
+
+			selectColor(colors[0]);
+		}
+
+		async function loadBoard() {
+			setStatus('Loading board...');
+
+			try {
+				const response = await fetch('/api/sketch-board?board=main', {
+					credentials: 'same-origin',
+					cache: 'no-store',
+				});
+				const data = await response.json();
+
+				if (!response.ok) {
+					throw new Error(data.error || 'Could not load board');
+				}
+
+				board = data.board;
+				isHost = data.host === true;
+				canvas.width = board.width * 10;
+				canvas.height = board.height * 10;
+				pixels.clear();
+				pixelRevisions.clear();
+
+				for (const pixel of data.pixels) {
+					applyPixel(pixel);
+				}
+
+				createPalette(board.palette);
+				renderBoard();
+				startCooldown(data.cooldown.retryAfterSeconds);
+			} catch (error) {
+				console.error(error);
+				setStatus('Could not load the shared board.');
+			}
+		}
+
+		async function drawPixel(event) {
+			if (
+				!board ||
+				drawInFlight ||
+				(!isHost && Date.now() < cooldownUntil)
+			) {
+				return;
+			}
+
+			const bounds = canvas.getBoundingClientRect();
+			const x = Math.floor(
+				((event.clientX - bounds.left) / bounds.width) * board.width,
+			);
+			const y = Math.floor(
+				((event.clientY - bounds.top) / bounds.height) * board.height,
+			);
+
+			if (x < 0 || x >= board.width || y < 0 || y >= board.height) {
+				return;
+			}
+
+			drawInFlight = true;
+			setStatus('Saving pixel...');
+
+			try {
+				const response = await fetch('/api/sketch-board/pixels', {
+					method: 'POST',
+					credentials: 'same-origin',
+					headers: {
+						'Content-Type': 'application/json',
+					},
+					body: JSON.stringify({
+						boardId: board.id,
+						x,
+						y,
+						color: selectedColor,
+					}),
+				});
+				const data = await response.json();
+
+				if (response.status === 429) {
+					startCooldown(data.retryAfterSeconds);
+					return;
+				}
+
+				if (!response.ok) {
+					throw new Error(data.error || 'Could not update pixel');
+				}
+
+				applyPixel(data.pixel);
+				renderBoard();
+				startCooldown(data.cooldown.retryAfterSeconds);
+			} catch (error) {
+				console.error(error);
+				setStatus('Could not save that pixel. Please try again.');
+			} finally {
+				drawInFlight = false;
+			}
+		}
+
+		function connectSocket() {
+			clearTimeout(reconnectTimer);
+			const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+			socket = new WebSocket(`${protocol}//${location.host}/ws`);
+
+			socket.addEventListener('open', () => {
+				loadBoard();
+			});
+
+			socket.addEventListener('message', (event) => {
+				if (typeof event.data !== 'string') {
+					return;
+				}
+
+				try {
+					const data = JSON.parse(event.data);
+
+					if (
+						data.type === 'pixel-updated' &&
+						data.boardId === 'main'
+					) {
+						applyPixel(data);
+						renderBoard();
+					}
+				} catch {
+					// Ignore the server's plain-text connection and echo messages.
+				}
+			});
+
+			socket.addEventListener('close', () => {
+				reconnectTimer = setTimeout(connectSocket, 2000);
+			});
+
+			socket.addEventListener('error', () => {
+				socket.close();
+			});
+		}
+
+		canvas.addEventListener('pointerdown', drawPixel);
+		loadBoard();
+		connectSocket();
+	}
+</script>
+
+<script>
+	const chessWidget = document.querySelector('[data-chess-widget]');
+
+	if (chessWidget) {
+		const boardElement = chessWidget.querySelector('[data-chess-board]');
+		const statusElement = chessWidget.querySelector('[data-chess-status]');
+		const resetButton = chessWidget.querySelector('[data-chess-reset]');
+		const pieceSymbols = {
+			K: '♔',
+			Q: '♕',
+			R: '♖',
+			B: '♗',
+			N: '♘',
+			P: '♙',
+			k: '♚',
+			q: '♛',
+			r: '♜',
+			b: '♝',
+			n: '♞',
+			p: '♟',
+		};
+		let game = null;
+		let isHost = false;
+		let selectedSquare = null;
+		let legalMoveSquares = new Set();
+		let currentRevision = 0;
+		let chessSocket = null;
+		let reconnectTimer = null;
+
+		function setChessStatus(message) {
+			statusElement.textContent = message;
+		}
+
+		function pieceSide(piece) {
+			return piece === piece.toUpperCase() ? 'w' : 'b';
+	}
+
+		function squareName(square) {
+			const row = Math.floor(square / 8);
+			const column = square % 8;
+			return `${String.fromCharCode(97 + column)}${8 - row}`;
+		}
+
+		function allowedSide() {
+			return isHost ? 'b' : 'w';
+		}
+
+		function statusMessage() {
+			if (!game) {
+				return 'Loading chess game...';
+			}
+
+			if (game.status === 'checkmate') {
+				const winner = game.checkmateSide === 'w' ? 'Black' : 'White';
+				return `Checkmate — ${winner} wins.`;
+			}
+
+			if (game.status === 'stalemate') {
+				return 'Stalemate — no moves are allowed.';
+			}
+
+			const turnName = game.turn === 'w' ? 'White' : 'Black';
+
+			if (game.turn === allowedSide()) {
+				return isHost
+					? `Host turn — move ${turnName}.`
+					: `Your turn — move ${turnName}.`;
+			}
+
+			return isHost
+				? 'Waiting for a public visitor to move White.'
+				: 'Waiting for the host to move Black.';
+		}
+
+		function applyChessGame(nextGame, host) {
+			const revision = Number(nextGame.revision);
+
+			if (revision < currentRevision) {
+				return;
+			}
+
+			currentRevision = revision;
+			game = nextGame;
+			isHost = host === true;
+			selectedSquare = null;
+			legalMoveSquares.clear();
+			resetButton.hidden = !isHost;
+			renderChessBoard();
+			setChessStatus(statusMessage());
+		}
+
+		function renderChessBoard() {
+			if (!game) {
+				return;
+			}
+
+			boardElement.replaceChildren();
+
+			for (let square = 0; square < 64; square += 1) {
+				const row = Math.floor(square / 8);
+				const column = square % 8;
+				const piece = game.board[square];
+				const button = document.createElement('button');
+				const name = squareName(square);
+
+				button.type = 'button';
+				button.className =
+					(row + column) % 2 === 0 ? 'light-square' : 'dark-square';
+				button.dataset.square = String(square);
+				button.setAttribute('role', 'gridcell');
+				button.setAttribute(
+					'aria-label',
+					piece
+						? `${name}, ${pieceSide(piece) === 'w' ? 'white' : 'black'} ${piece}`
+						: `${name}, empty`,
+				);
+
+				if (piece) {
+					const pieceSymbol = document.createElement('span');
+					pieceSymbol.className = 'piece-symbol';
+					pieceSymbol.textContent = pieceSymbols[piece];
+					button.append(pieceSymbol);
+					button.classList.add(
+						pieceSide(piece) === 'w' ? 'white-piece' : 'black-piece',
+					);
+				}
+
+				if (selectedSquare === square) {
+					button.classList.add('selected-square');
+				}
+
+				if (legalMoveSquares.has(square)) {
+					button.classList.add('legal-move');
+
+					if (piece) {
+						button.classList.add('legal-capture');
+					}
+				}
+
+				button.addEventListener('click', () => selectChessSquare(square));
+				boardElement.append(button);
+			}
+		}
+
+		async function loadChessGame() {
+			setChessStatus('Loading chess game...');
+
+			try {
+				const response = await fetch('/api/chess-game?id=main', {
+					credentials: 'same-origin',
+					cache: 'no-store',
+				});
+				const data = await response.json();
+
+				if (!response.ok) {
+					throw new Error(data.error || 'Could not load chess game');
+				}
+
+				applyChessGame(data.game, data.host);
+			} catch (error) {
+				console.error(error);
+				setChessStatus('Could not load the shared chess game.');
+			}
+		}
+
+		async function selectChessSquare(square) {
+			if (
+				!game ||
+				game.status !== 'active' ||
+				game.turn !== allowedSide()
+			) {
+				setChessStatus(statusMessage());
+				return;
+			}
+
+			const piece = game.board[square];
+
+			if (selectedSquare === null) {
+				if (piece && pieceSide(piece) === allowedSide()) {
+					selectedSquare = square;
+					legalMoveSquares = new Set(
+						game.legalMoves
+							.filter((move) => move.from === square)
+							.map((move) => move.to),
+					);
+					renderChessBoard();
+					setChessStatus(`Selected ${squareName(square)}.`);
+				} else {
+					setChessStatus(
+						`Select a ${allowedSide() === 'w' ? 'white' : 'black'} piece.`,
+					);
+				}
+				return;
+			}
+
+			if (selectedSquare === square) {
+				selectedSquare = null;
+				legalMoveSquares.clear();
+				renderChessBoard();
+				setChessStatus(statusMessage());
+				return;
+			}
+
+			if (piece && pieceSide(piece) === allowedSide()) {
+				selectedSquare = square;
+				legalMoveSquares = new Set(
+					game.legalMoves
+						.filter((move) => move.from === square)
+						.map((move) => move.to),
+				);
+				renderChessBoard();
+				setChessStatus(`Selected ${squareName(square)}.`);
+				return;
+			}
+
+			const from = squareName(selectedSquare);
+			const to = squareName(square);
+			selectedSquare = null;
+			legalMoveSquares.clear();
+			setChessStatus('Checking move...');
+
+			try {
+				const response = await fetch('/api/chess-game/moves', {
+					method: 'POST',
+					credentials: 'same-origin',
+					headers: {
+						'Content-Type': 'application/json',
+					},
+					body: JSON.stringify({
+						gameId: 'main',
+						from,
+						to,
+						promotion: 'q',
+					}),
+				});
+				const data = await response.json();
+
+				if (!response.ok) {
+					throw new Error(data.error || 'Illegal chess move');
+				}
+
+				applyChessGame(data.game, data.host);
+			} catch (error) {
+				console.error(error);
+				setChessStatus(
+					error.message === 'Illegal chess move'
+						? 'That move is not legal.'
+						: 'Could not make that move.',
+				);
+				renderChessBoard();
+			}
+		}
+
+		async function resetChessGame() {
+			if (!isHost) {
+				return;
+			}
+
+			setChessStatus('Resetting chess game...');
+
+			try {
+				const response = await fetch('/api/chess-game/reset', {
+					method: 'POST',
+					credentials: 'same-origin',
+					headers: {
+						'Content-Type': 'application/json',
+					},
+					body: JSON.stringify({ gameId: 'main' }),
+				});
+				const data = await response.json();
+
+				if (!response.ok) {
+					throw new Error(data.error || 'Could not reset chess game');
+				}
+
+				applyChessGame(data.game, data.host);
+			} catch (error) {
+				console.error(error);
+				setChessStatus('Could not reset the chess game.');
+			}
+		}
+
+		function connectChessSocket() {
+			clearTimeout(reconnectTimer);
+			const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+			chessSocket = new WebSocket(`${protocol}//${location.host}/ws`);
+
+			chessSocket.addEventListener('open', () => {
+				loadChessGame();
+			});
+
+			chessSocket.addEventListener('message', (event) => {
+				if (typeof event.data !== 'string') {
+					return;
+				}
+
+				try {
+					const data = JSON.parse(event.data);
+
+					if (data.type === 'chess-updated') {
+						applyChessGame(data.game, isHost);
+					}
+				} catch {
+					// Ignore the server's plain-text connection and echo messages.
+				}
+			});
+
+			chessSocket.addEventListener('close', () => {
+				reconnectTimer = setTimeout(connectChessSocket, 2000);
+			});
+
+			chessSocket.addEventListener('error', () => {
+				chessSocket.close();
+			});
+		}
+
+		resetButton.addEventListener('click', resetChessGame);
+		document.addEventListener('pointerdown', (event) => {
+			if (
+				selectedSquare !== null &&
+				!boardElement.contains(event.target)
+			) {
+				selectedSquare = null;
+				legalMoveSquares.clear();
+				renderChessBoard();
+				setChessStatus(statusMessage());
+			}
+		});
+		loadChessGame();
+		connectChessSocket();
+	}
+</script>
